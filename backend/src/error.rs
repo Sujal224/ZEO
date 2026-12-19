@@ -15,8 +15,14 @@ use zeo_security::RequestId;
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
     InvalidRequest,
+    AuthRequired,
+    CsrfFailed,
     NotFound,
+    SourceNotReady,
+    KeyConflict,
+    StaleRevision,
     PayloadTooLarge,
+    InvalidProviderOutput,
     DeadlineExceeded,
     DependencyUnavailable,
     InternalError,
@@ -42,11 +48,29 @@ pub enum AppError {
     #[error("invalid request")]
     InvalidRequest { request_id: RequestId },
 
+    #[error("authentication required")]
+    AuthRequired { request_id: RequestId },
+
+    #[error("csrf or origin validation failed")]
+    CsrfFailed { request_id: RequestId },
+
     #[error("resource not found")]
     NotFound { request_id: RequestId },
 
+    #[error("source is not ready")]
+    SourceNotReady { request_id: RequestId },
+
+    #[error("idempotency key conflict")]
+    KeyConflict { request_id: RequestId },
+
+    #[error("stale document revision")]
+    StaleRevision { request_id: RequestId },
+
     #[error("request payload too large")]
     PayloadTooLarge { request_id: RequestId },
+
+    #[error("invalid provider output")]
+    InvalidProviderOutput { request_id: RequestId },
 
     #[error("request deadline exceeded")]
     DeadlineExceeded { request_id: RequestId },
@@ -67,8 +91,14 @@ impl AppError {
     pub const fn status_code(&self) -> StatusCode {
         match self {
             Self::InvalidRequest { .. } => StatusCode::BAD_REQUEST,
+            Self::AuthRequired { .. } => StatusCode::UNAUTHORIZED,
+            Self::CsrfFailed { .. } => StatusCode::FORBIDDEN,
             Self::NotFound { .. } => StatusCode::NOT_FOUND,
+            Self::SourceNotReady { .. } | Self::KeyConflict { .. } | Self::StaleRevision { .. } => {
+                StatusCode::CONFLICT
+            }
             Self::PayloadTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::InvalidProviderOutput { .. } => StatusCode::BAD_GATEWAY,
             Self::DeadlineExceeded { .. } => StatusCode::GATEWAY_TIMEOUT,
             Self::DependencyUnavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal { .. } => StatusCode::INTERNAL_SERVER_ERROR,
@@ -80,8 +110,14 @@ impl AppError {
     pub const fn code(&self) -> ErrorCode {
         match self {
             Self::InvalidRequest { .. } => ErrorCode::InvalidRequest,
+            Self::AuthRequired { .. } => ErrorCode::AuthRequired,
+            Self::CsrfFailed { .. } => ErrorCode::CsrfFailed,
             Self::NotFound { .. } => ErrorCode::NotFound,
+            Self::SourceNotReady { .. } => ErrorCode::SourceNotReady,
+            Self::KeyConflict { .. } => ErrorCode::KeyConflict,
+            Self::StaleRevision { .. } => ErrorCode::StaleRevision,
             Self::PayloadTooLarge { .. } => ErrorCode::PayloadTooLarge,
+            Self::InvalidProviderOutput { .. } => ErrorCode::InvalidProviderOutput,
             Self::DeadlineExceeded { .. } => ErrorCode::DeadlineExceeded,
             Self::DependencyUnavailable { .. } => ErrorCode::DependencyUnavailable,
             Self::Internal { .. } => ErrorCode::InternalError,
@@ -93,7 +129,9 @@ impl AppError {
     pub const fn is_retryable(&self) -> bool {
         matches!(
             self,
-            Self::DeadlineExceeded { .. } | Self::DependencyUnavailable { .. }
+            Self::SourceNotReady { .. }
+                | Self::DeadlineExceeded { .. }
+                | Self::DependencyUnavailable { .. }
         )
     }
 
@@ -102,8 +140,14 @@ impl AppError {
     pub fn request_id(&self) -> &RequestId {
         match self {
             Self::InvalidRequest { request_id }
+            | Self::AuthRequired { request_id }
+            | Self::CsrfFailed { request_id }
             | Self::NotFound { request_id }
+            | Self::SourceNotReady { request_id }
+            | Self::KeyConflict { request_id }
+            | Self::StaleRevision { request_id }
             | Self::PayloadTooLarge { request_id }
+            | Self::InvalidProviderOutput { request_id }
             | Self::DeadlineExceeded { request_id }
             | Self::DependencyUnavailable { request_id }
             | Self::Internal { request_id, .. } => request_id,

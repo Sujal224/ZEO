@@ -19,6 +19,9 @@ const DEFAULT_DATABASE_BUSY_TIMEOUT_MS: u64 = 5_000;
 const DEFAULT_QDRANT_COLLECTION: &str = "zeo_text_768_v1";
 const DEFAULT_QDRANT_VECTOR_SIZE: usize = 768;
 const DEFAULT_QDRANT_TIMEOUT_SECS: u64 = 10;
+const DEFAULT_SESSION_TTL_SECS: u64 = 86_400; // 24h
+const DEFAULT_SSE_HEARTBEAT_SECS: u64 = 15;
+const DEFAULT_CHAT_DEADLINE_SECS: u64 = 120;
 
 /// Deployment environment classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +107,15 @@ pub struct AppConfig {
     pub qdrant_vector_size: usize,
     #[validate(range(min = 1, max = 60))]
     pub qdrant_timeout_secs: u64,
+    #[validate(range(min = 300, max = 604_800))]
+    pub session_ttl_secs: u64,
+    pub session_cookie_secure: bool,
+    pub edge_assertion_secret: Option<Redacted<String>>,
+    pub allowed_owner_subject: Option<String>,
+    #[validate(range(min = 1, max = 60))]
+    pub sse_heartbeat_secs: u64,
+    #[validate(range(min = 5, max = 300))]
+    pub chat_deadline_secs: u64,
     pub readiness_require_database: bool,
     pub readiness_require_qdrant: bool,
     pub readiness_require_engine: bool,
@@ -129,6 +141,12 @@ impl fmt::Debug for AppConfig {
             .field("qdrant_collection", &self.qdrant_collection)
             .field("qdrant_vector_size", &self.qdrant_vector_size)
             .field("qdrant_timeout_secs", &self.qdrant_timeout_secs)
+            .field("session_ttl_secs", &self.session_ttl_secs)
+            .field("session_cookie_secure", &self.session_cookie_secure)
+            .field("edge_assertion_secret", &self.edge_assertion_secret)
+            .field("allowed_owner_subject", &self.allowed_owner_subject)
+            .field("sse_heartbeat_secs", &self.sse_heartbeat_secs)
+            .field("chat_deadline_secs", &self.chat_deadline_secs)
             .field(
                 "readiness_require_database",
                 &self.readiness_require_database,
@@ -231,6 +249,27 @@ impl AppConfig {
         };
         let qdrant_timeout_secs =
             parse_num(&lookup, "QDRANT_TIMEOUT_SECS", DEFAULT_QDRANT_TIMEOUT_SECS)?;
+        let session_ttl_secs =
+            parse_num(&lookup, "ZEO_SESSION_TTL_SECS", DEFAULT_SESSION_TTL_SECS)?;
+        let default_cookie_secure = env == AppEnv::Production
+            || public_origin
+                .as_deref()
+                .is_some_and(|o| o.starts_with("https://"));
+        let session_cookie_secure =
+            parse_bool(&lookup, "ZEO_SESSION_COOKIE_SECURE", default_cookie_secure)?;
+        let edge_assertion_secret =
+            non_empty(&lookup, "ZEO_EDGE_ASSERTION_SECRET").map(Redacted::new);
+        let allowed_owner_subject = non_empty(&lookup, "ZEO_ALLOWED_OWNER_SUBJECT");
+        let sse_heartbeat_secs = parse_num(
+            &lookup,
+            "ZEO_SSE_HEARTBEAT_SECS",
+            DEFAULT_SSE_HEARTBEAT_SECS,
+        )?;
+        let chat_deadline_secs = parse_num(
+            &lookup,
+            "ZEO_CHAT_DEADLINE_SECS",
+            DEFAULT_CHAT_DEADLINE_SECS,
+        )?;
 
         let readiness_require_database =
             parse_bool(&lookup, "ZEO_READINESS_REQUIRE_DATABASE", true)?;
@@ -255,6 +294,12 @@ impl AppConfig {
             qdrant_collection,
             qdrant_vector_size,
             qdrant_timeout_secs,
+            session_ttl_secs,
+            session_cookie_secure,
+            edge_assertion_secret,
+            allowed_owner_subject,
+            sse_heartbeat_secs,
+            chat_deadline_secs,
             readiness_require_database,
             readiness_require_qdrant,
             readiness_require_engine,
@@ -287,6 +332,18 @@ impl AppConfig {
     #[must_use]
     pub fn qdrant_timeout(&self) -> Duration {
         Duration::from_secs(self.qdrant_timeout_secs)
+    }
+
+    /// SSE heartbeat comment interval as a `Duration`.
+    #[must_use]
+    pub fn sse_heartbeat(&self) -> Duration {
+        Duration::from_secs(self.sse_heartbeat_secs)
+    }
+
+    /// Maximum run execution & SSE stream lifetime as a `Duration`.
+    #[must_use]
+    pub fn chat_deadline(&self) -> Duration {
+        Duration::from_secs(self.chat_deadline_secs)
     }
 
     fn validate_cross_field_rules(&self) -> Result<(), ConfigError> {

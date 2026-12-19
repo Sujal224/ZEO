@@ -8,6 +8,7 @@ use zeo_engine::EnginePort;
 use crate::config::AppConfig;
 use crate::db::Database;
 use crate::knowledge::{KnowledgeStatus, KnowledgeStore, UnconfiguredKnowledgeStore};
+use crate::streaming::ActiveRuns;
 
 /// Database readiness status reported by `GET /ready`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +29,7 @@ pub struct AppState {
     pub knowledge: Arc<dyn KnowledgeStore>,
     pub db: Option<Database>,
     pub database: DatabaseStatus,
+    pub active_runs: ActiveRuns,
     pub shutdown: CancellationToken,
     pub service_name: &'static str,
     pub version: &'static str,
@@ -50,6 +52,7 @@ impl AppState {
             knowledge: Arc::new(UnconfiguredKnowledgeStore),
             db: None,
             database,
+            active_runs: ActiveRuns::default(),
             shutdown,
             service_name: env!("CARGO_PKG_NAME"),
             version: env!("CARGO_PKG_VERSION"),

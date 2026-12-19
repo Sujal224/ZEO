@@ -4,7 +4,7 @@ use axum::Router;
 use axum::extract::{Extension, Request};
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use axum::routing::get;
+use axum::routing::{delete, get, post};
 use http::StatusCode;
 use http::header::{
     CACHE_CONTROL, HeaderName, HeaderValue, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
@@ -21,7 +21,9 @@ use zeo_security::headers::{
 };
 
 use crate::error::{AppError, ErrorCode, json_error_response};
-use crate::routes::health;
+use crate::routes::{
+    chat, conversations, documents, health, metrics, models, openapi, runs, session,
+};
 use crate::state::AppState;
 
 /// Header name for `Permissions-Policy`.
@@ -33,8 +35,45 @@ const PERMISSIONS_POLICY_HEADER: HeaderName = HeaderName::from_static("permissio
 pub fn build_router(state: AppState) -> Router {
     let config = state.config.clone();
 
-    // Reserved versioned API boundary (routes land in Phase 03.2+).
-    let api_v1 = Router::new().fallback(not_found_handler);
+    let api_v1 = Router::new()
+        .route("/openapi.yaml", get(openapi::get_openapi_yaml))
+        .route("/session", get(session::get_session))
+        .route("/session/establish", post(session::establish_session))
+        .route("/session/logout", post(session::logout))
+        .route("/models", get(models::list_models))
+        .route(
+            "/documents",
+            get(documents::list_documents).post(documents::upload_document_unavailable),
+        )
+        .route("/documents/{id}", delete(documents::delete_document))
+        .route(
+            "/documents/{id}/status",
+            get(documents::get_document_status),
+        )
+        .route(
+            "/documents/{id}/schema",
+            get(documents::get_document_schema),
+        )
+        .route(
+            "/documents/{id}/reindex",
+            post(documents::reindex_document_unavailable),
+        )
+        .route(
+            "/conversations",
+            post(conversations::create_conversation).get(conversations::list_conversations),
+        )
+        .route(
+            "/conversations/{id}",
+            get(conversations::get_conversation).delete(conversations::delete_conversation),
+        )
+        .route("/chat", post(chat::post_chat))
+        .route("/runs/{id}", get(runs::get_run))
+        .route("/runs/{id}/cancel", post(runs::cancel_run))
+        .route("/runs/{id}/sources/{ref}", get(runs::get_run_source))
+        .route("/runs/{id}/results/{result}", get(runs::get_run_result))
+        .route("/assets/{id}", get(runs::get_asset))
+        .route("/metrics", get(metrics::get_metrics))
+        .fallback(not_found_handler);
 
     let router = Router::new()
         .route("/health", get(health::health))
@@ -126,11 +165,18 @@ async fn request_id_middleware(mut req: Request, next: Next) -> Response {
 }
 
 /// Enforces the configured per-request deadline and returns a structured `504` envelope.
+///
+/// Streaming chat (`POST /api/v1/chat`) enforces its own run deadline inside the SSE task
+/// so responses are not truncated by the short control-plane HTTP timeout.
 async fn timeout_middleware(
     axum::extract::State(timeout): axum::extract::State<std::time::Duration>,
     req: Request,
     next: Next,
 ) -> Response {
+    if req.uri().path() == "/api/v1/chat" {
+        return next.run(req).await;
+    }
+
     let request_id = req
         .extensions()
         .get::<RequestId>()
