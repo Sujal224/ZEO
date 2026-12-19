@@ -166,7 +166,17 @@ pub async fn execute_claimed_job(
         tokio::task::spawn_blocking(move || parse_document(kind, &bytes, &parse_limits)).await;
 
     let extraction = match parsed {
-        Ok(Ok(res)) => res,
+        Ok(Ok(res)) => {
+            if !res.warnings.is_empty() {
+                tracing::warn!(
+                    job_id = %job.job_id,
+                    warning_count = res.warnings.len(),
+                    warnings = ?res.warnings,
+                    "document parser completed with warnings"
+                );
+            }
+            res
+        }
         Ok(Err(err)) => {
             let code = err.error_code();
             let _ = jobs_repo::fail_or_retry_job(
@@ -285,12 +295,36 @@ pub async fn execute_claimed_job(
         let vectors = match embedder.encode_documents(&texts).await {
             Ok(vecs) => vecs,
             Err(err) => {
-                let (code, retryable) = match err {
-                    EmbeddingError::Unavailable { .. } => ("EMBEDDER_UNAVAILABLE", true),
-                    EmbeddingError::CountMismatch { .. } => ("EMBEDDING_COUNT_MISMATCH", false),
-                    EmbeddingError::DimensionMismatch { .. } => ("EMBEDDING_DIM_MISMATCH", false),
-                    EmbeddingError::InvalidVector { .. } => ("EMBEDDING_INVALID_VECTOR", false),
+                let (code, retryable, reason) = match err {
+                    EmbeddingError::Unavailable { reason } => {
+                        let non_retryable = reason.contains("HTTP 400")
+                            || reason.contains("HTTP 401")
+                            || reason.contains("HTTP 403")
+                            || reason.contains("HTTP 404")
+                            || reason.contains("HTTP 422");
+                        ("EMBEDDER_UNAVAILABLE", !non_retryable, reason)
+                    }
+                    EmbeddingError::CountMismatch { expected, actual } => (
+                        "EMBEDDING_COUNT_MISMATCH",
+                        false,
+                        format!("expected {expected}, got {actual}"),
+                    ),
+                    EmbeddingError::DimensionMismatch { expected, actual } => (
+                        "EMBEDDING_DIM_MISMATCH",
+                        false,
+                        format!("expected {expected}, got {actual}"),
+                    ),
+                    EmbeddingError::InvalidVector { reason } => {
+                        ("EMBEDDING_INVALID_VECTOR", false, reason)
+                    }
                 };
+                tracing::warn!(
+                    job_id = %job.job_id,
+                    error_code = code,
+                    retryable,
+                    reason = %reason,
+                    "embedding batch failed during document ingestion"
+                );
                 let _ = jobs_repo::fail_or_retry_job(
                     db.pool(),
                     &job.job_id,

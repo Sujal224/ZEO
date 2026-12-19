@@ -8,10 +8,11 @@ use zeo_backend::{
     AppConfig, AppState, BlobStore, Database, DatabaseStatus, HttpChatConfig, HttpChatProvider,
     HttpEmbedder, HttpEmbedderConfig, KnowledgeStore, KnowledgeStoreRetriever, LocalBlobStore,
     QdrantKnowledgeStore, UnconfiguredBlobStore, UnconfiguredKnowledgeStore, build_router,
-    shutdown, telemetry,
+    ingestion_worker, shutdown, telemetry,
 };
 use zeo_engine::{
-    Embedder, EnginePort, RagConfig, RagEngine, UnavailableEngine, UnconfiguredEmbedder,
+    Embedder, EnginePort, IngestionLimits, RagConfig, RagEngine, UnavailableEngine,
+    UnconfiguredEmbedder,
 };
 
 #[tokio::main]
@@ -79,7 +80,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(UnconfiguredBlobStore)
     };
 
-    let (state, active_db) = if let Some(db_url) = &config.database_url {
+    let (state, active_db, worker_handle) = if let Some(db_url) = &config.database_url {
         let db = Database::connect(
             db_url.expose(),
             config.database_max_connections,
@@ -88,6 +89,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
         db.migrate().await?;
         tracing::info!("SQLite database connected and migrations applied");
+
+        if config.qdrant_url.is_some() {
+            if let Err(err) = knowledge.ensure_collection().await {
+                tracing::warn!(error = %err, "Qdrant ensure_collection failed at startup (will retry on ingest)");
+            } else {
+                tracing::info!("Qdrant collection and payload indexes verified");
+            }
+        }
 
         let engine: Arc<dyn EnginePort> =
             if let (Some(base_url), Some(model)) = (&config.chat_base_url, &config.chat_model) {
@@ -121,6 +130,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Arc::new(UnavailableEngine::default())
             };
 
+        let worker_limits = IngestionLimits {
+            max_file_bytes: config.max_upload_bytes,
+            max_concurrent_jobs: config.worker_max_concurrency,
+            ..IngestionLimits::default()
+        };
+        let worker_handle = tokio::spawn(ingestion_worker::run_worker_loop(
+            db.clone(),
+            Arc::clone(&blobs),
+            Arc::clone(&knowledge),
+            Arc::clone(&embedder),
+            worker_limits,
+            Duration::from_millis(config.worker_poll_ms),
+            shutdown_token.child_token(),
+        ));
+        tracing::info!(
+            max_concurrency = config.worker_max_concurrency,
+            "background ingestion worker started"
+        );
+
         let state = AppState::new(
             Arc::clone(&config),
             engine,
@@ -131,7 +159,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_knowledge(knowledge)
         .with_embedder(embedder)
         .with_blob_store(blobs);
-        (state, Some(db))
+        (state, Some(db), Some(worker_handle))
     } else {
         tracing::warn!("DATABASE_URL is unset; /ready will report database not_configured");
         let engine: Arc<dyn EnginePort> = Arc::new(UnavailableEngine::default());
@@ -144,7 +172,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_knowledge(knowledge)
         .with_embedder(embedder)
         .with_blob_store(blobs);
-        (state, None)
+        (state, None, None)
     };
 
     let router = build_router(state);
@@ -163,6 +191,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     axum::serve(listener, router)
         .with_graceful_shutdown(shutdown::shutdown_signal(shutdown_token))
         .await?;
+
+    if let Some(handle) = worker_handle {
+        let _ = handle.await;
+    }
 
     if let Some(db) = active_db {
         db.close().await;
