@@ -12,8 +12,11 @@ pub mod clock;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod http_chat;
+pub mod http_embedder;
 pub mod ingestion_worker;
 pub mod knowledge;
+pub mod rag_adapter;
 pub mod repositories;
 pub mod routes;
 pub mod shutdown;
@@ -36,10 +39,13 @@ pub use blob_store::{
 pub use config::{AppConfig, AppEnv, ConfigError, LogFormat};
 pub use db::{Database, DatabaseError};
 pub use error::{AppError, ErrorBody, ErrorCode, ErrorEnvelope};
+pub use http_chat::{HttpChatConfig, HttpChatProvider};
+pub use http_embedder::{HttpEmbedder, HttpEmbedderConfig};
 pub use knowledge::{
     KnowledgeChunk, KnowledgeError, KnowledgeHit, KnowledgeSearchScope, KnowledgeStatus,
     KnowledgeStore, QdrantKnowledgeStore, UnconfiguredKnowledgeStore,
 };
+pub use rag_adapter::KnowledgeStoreRetriever;
 pub use state::{AppState, DatabaseStatus};
 pub use streaming::ActiveRuns;
 pub use zeo_engine::{

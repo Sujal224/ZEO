@@ -12,6 +12,7 @@
 *.db-wal
 *.db-shm
 /data/
+.qdrant-initialized
 
 # OS / editor artifacts
 .DS_Store

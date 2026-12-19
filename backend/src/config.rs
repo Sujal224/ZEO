@@ -25,6 +25,12 @@ const DEFAULT_CHAT_DEADLINE_SECS: u64 = 120;
 const DEFAULT_MAX_UPLOAD_BYTES: u64 = 25 * 1024 * 1024; // 25 MiB
 const DEFAULT_WORKER_POLL_MS: u64 = 1_000;
 const DEFAULT_WORKER_MAX_CONCURRENCY: usize = 2;
+const DEFAULT_EMBED_TIMEOUT_SECS: u64 = 15;
+const DEFAULT_EMBED_MAX_RETRIES: u32 = 2;
+const DEFAULT_CHAT_CONTEXT_LIMIT_TOKENS: usize = 16_384;
+const DEFAULT_CHAT_MAX_OUTPUT_TOKENS: usize = 1_024;
+const DEFAULT_CHAT_TIMEOUT_SECS: u64 = 60;
+const DEFAULT_CHAT_MAX_RETRIES: u32 = 1;
 
 /// Deployment environment classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +132,27 @@ pub struct AppConfig {
     pub worker_poll_ms: u64,
     #[validate(range(min = 1, max = 16))]
     pub worker_max_concurrency: usize,
+    pub embed_base_url: Option<String>,
+    pub embed_api_key: Option<Redacted<String>>,
+    pub embed_model: Option<String>,
+    pub embed_profile_id: Option<String>,
+    #[validate(range(min = 1, max = 120))]
+    pub embed_timeout_secs: u64,
+    #[validate(range(min = 0, max = 5))]
+    pub embed_max_retries: u32,
+    pub embed_query_prefix: Option<String>,
+    pub embed_document_prefix: Option<String>,
+    pub chat_base_url: Option<String>,
+    pub chat_api_key: Option<Redacted<String>>,
+    pub chat_model: Option<String>,
+    #[validate(range(min = 512, max = 262_144))]
+    pub chat_context_limit_tokens: usize,
+    #[validate(range(min = 64, max = 32_768))]
+    pub chat_max_output_tokens: usize,
+    #[validate(range(min = 1, max = 300))]
+    pub chat_timeout_secs: u64,
+    #[validate(range(min = 0, max = 2))]
+    pub chat_max_retries: u32,
     pub readiness_require_database: bool,
     pub readiness_require_qdrant: bool,
     pub readiness_require_engine: bool,
@@ -161,6 +188,19 @@ impl fmt::Debug for AppConfig {
             .field("max_upload_bytes", &self.max_upload_bytes)
             .field("worker_poll_ms", &self.worker_poll_ms)
             .field("worker_max_concurrency", &self.worker_max_concurrency)
+            .field("embed_base_url", &self.embed_base_url)
+            .field("embed_api_key", &self.embed_api_key)
+            .field("embed_model", &self.embed_model)
+            .field("embed_profile_id", &self.embed_profile_id)
+            .field("embed_timeout_secs", &self.embed_timeout_secs)
+            .field("embed_max_retries", &self.embed_max_retries)
+            .field("chat_base_url", &self.chat_base_url)
+            .field("chat_api_key", &self.chat_api_key)
+            .field("chat_model", &self.chat_model)
+            .field("chat_context_limit_tokens", &self.chat_context_limit_tokens)
+            .field("chat_max_output_tokens", &self.chat_max_output_tokens)
+            .field("chat_timeout_secs", &self.chat_timeout_secs)
+            .field("chat_max_retries", &self.chat_max_retries)
             .field(
                 "readiness_require_database",
                 &self.readiness_require_database,
@@ -294,6 +334,32 @@ impl AppConfig {
             DEFAULT_WORKER_MAX_CONCURRENCY,
         )?;
 
+        let embed_base_url = non_empty(&lookup, "EMBED_BASE_URL");
+        let embed_api_key = non_empty(&lookup, "EMBED_API_KEY").map(Redacted::new);
+        let embed_model = non_empty(&lookup, "EMBED_MODEL");
+        let embed_profile_id = non_empty(&lookup, "EMBED_PROFILE_ID");
+        let embed_timeout_secs =
+            parse_num(&lookup, "EMBED_TIMEOUT_SECS", DEFAULT_EMBED_TIMEOUT_SECS)?;
+        let embed_max_retries = parse_num(&lookup, "EMBED_MAX_RETRIES", DEFAULT_EMBED_MAX_RETRIES)?;
+        let embed_query_prefix = non_empty(&lookup, "EMBED_QUERY_PREFIX");
+        let embed_document_prefix = non_empty(&lookup, "EMBED_DOCUMENT_PREFIX");
+
+        let chat_base_url = non_empty(&lookup, "CHAT_BASE_URL");
+        let chat_api_key = non_empty(&lookup, "CHAT_API_KEY").map(Redacted::new);
+        let chat_model = non_empty(&lookup, "CHAT_MODEL");
+        let chat_context_limit_tokens = parse_num(
+            &lookup,
+            "CHAT_CONTEXT_LIMIT_TOKENS",
+            DEFAULT_CHAT_CONTEXT_LIMIT_TOKENS,
+        )?;
+        let chat_max_output_tokens = parse_num(
+            &lookup,
+            "CHAT_MAX_OUTPUT_TOKENS",
+            DEFAULT_CHAT_MAX_OUTPUT_TOKENS,
+        )?;
+        let chat_timeout_secs = parse_num(&lookup, "CHAT_TIMEOUT_SECS", DEFAULT_CHAT_TIMEOUT_SECS)?;
+        let chat_max_retries = parse_num(&lookup, "CHAT_MAX_RETRIES", DEFAULT_CHAT_MAX_RETRIES)?;
+
         let readiness_require_database =
             parse_bool(&lookup, "ZEO_READINESS_REQUIRE_DATABASE", true)?;
         let readiness_require_qdrant = parse_bool(&lookup, "ZEO_READINESS_REQUIRE_QDRANT", true)?;
@@ -327,6 +393,21 @@ impl AppConfig {
             max_upload_bytes,
             worker_poll_ms,
             worker_max_concurrency,
+            embed_base_url,
+            embed_api_key,
+            embed_model,
+            embed_profile_id,
+            embed_timeout_secs,
+            embed_max_retries,
+            embed_query_prefix,
+            embed_document_prefix,
+            chat_base_url,
+            chat_api_key,
+            chat_model,
+            chat_context_limit_tokens,
+            chat_max_output_tokens,
+            chat_timeout_secs,
+            chat_max_retries,
             readiness_require_database,
             readiness_require_qdrant,
             readiness_require_engine,
@@ -373,6 +454,18 @@ impl AppConfig {
         Duration::from_secs(self.chat_deadline_secs)
     }
 
+    /// HTTP embedding request timeout as a `Duration`.
+    #[must_use]
+    pub fn embed_timeout(&self) -> Duration {
+        Duration::from_secs(self.embed_timeout_secs)
+    }
+
+    /// HTTP chat provider timeout as a `Duration`.
+    #[must_use]
+    pub fn chat_timeout(&self) -> Duration {
+        Duration::from_secs(self.chat_timeout_secs)
+    }
+
     fn validate_cross_field_rules(&self) -> Result<(), ConfigError> {
         if let Some(origin) = &self.public_origin {
             let valid_scheme = origin.starts_with("https://")
@@ -391,19 +484,21 @@ impl AppConfig {
         }
 
         if let Some(url) = &self.qdrant_url {
-            let after_scheme = url
-                .strip_prefix("https://")
-                .or_else(|| url.strip_prefix("http://"));
-            let host = after_scheme
-                .and_then(|rest| rest.split(['/', '?', '#']).next())
-                .unwrap_or_default();
-            if host.is_empty() || url.chars().any(char::is_whitespace) {
-                return Err(ConfigError::InvalidValue {
-                    key: "QDRANT_URL",
-                    reason: "QDRANT_URL must use http:// or https:// with a non-empty host"
-                        .to_owned(),
-                });
-            }
+            validate_http_url("QDRANT_URL", url)?;
+        }
+        if let Some(url) = &self.embed_base_url {
+            validate_http_url("EMBED_BASE_URL", url)?;
+        }
+        if let Some(url) = &self.chat_base_url {
+            validate_http_url("CHAT_BASE_URL", url)?;
+        }
+
+        if self.chat_max_output_tokens >= self.chat_context_limit_tokens {
+            return Err(ConfigError::InvalidValue {
+                key: "CHAT_MAX_OUTPUT_TOKENS",
+                reason: "CHAT_MAX_OUTPUT_TOKENS must be smaller than CHAT_CONTEXT_LIMIT_TOKENS"
+                    .to_owned(),
+            });
         }
 
         if !self
@@ -420,6 +515,22 @@ impl AppConfig {
 
         Ok(())
     }
+}
+
+fn validate_http_url(key: &'static str, url: &str) -> Result<(), ConfigError> {
+    let after_scheme = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"));
+    let host = after_scheme
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+        .unwrap_or_default();
+    if host.is_empty() || url.chars().any(char::is_whitespace) {
+        return Err(ConfigError::InvalidValue {
+            key,
+            reason: format!("{key} must use http:// or https:// with a non-empty host"),
+        });
+    }
+    Ok(())
 }
 
 fn non_empty<F: Fn(&str) -> Option<String>>(lookup: &F, key: &str) -> Option<String> {
