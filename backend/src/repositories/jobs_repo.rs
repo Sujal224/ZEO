@@ -399,7 +399,7 @@ pub async fn claim_next_due_job(
     pool: &SqlitePool,
     lease_secs: u64,
 ) -> Result<Option<ClaimedJob>, RepoError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = utc_now_iso8601();
     let lease_expiry = utc_offset_iso8601(i64::try_from(lease_secs).unwrap_or(60));
     let lease_token = format!("lease_{}", Uuid::new_v4().simple());
@@ -600,7 +600,7 @@ pub async fn fail_or_retry_job(
     retryable: bool,
     terminal_revision_state: &str,
 ) -> Result<bool, RepoError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = utc_now_iso8601();
 
     let can_retry = retryable && attempts < max_attempts;
@@ -770,7 +770,7 @@ pub async fn publish_revision_atomic(
     pool: &SqlitePool,
     params: PublishRevisionParams<'_>,
 ) -> Result<bool, RepoError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = utc_now_iso8601();
     let owner_str = params.owner_id.to_string();
 

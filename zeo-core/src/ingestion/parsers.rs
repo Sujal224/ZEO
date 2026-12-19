@@ -38,6 +38,7 @@ pub fn parse_document(
         IngestionKind::Txt => parse_txt(bytes),
         IngestionKind::Docx => parse_docx(bytes, limits),
         IngestionKind::Pdf => parse_pdf(bytes, limits),
+        IngestionKind::Csv | IngestionKind::Xlsx => Err(IngestionError::UnsupportedFormat),
     }
 }
 

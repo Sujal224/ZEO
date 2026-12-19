@@ -1,8 +1,7 @@
-//! Bounded document ingestion, chunking, embedding, and Qdrant publish pipeline (`Agent.md` §8).
+//! Bounded document extraction and deterministic chunking (`Agent.md` §8).
 
 pub mod chunker;
 pub mod parsers;
-pub mod worker;
 
 use thiserror::Error;
 
@@ -38,12 +37,14 @@ impl Default for IngestionLimits {
     }
 }
 
-/// Supported text-bearing document formats for Phase 03.4.
+/// Supported document & spreadsheet formats for Phase 03.4 + 03.5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IngestionKind {
     Pdf,
     Txt,
     Docx,
+    Csv,
+    Xlsx,
 }
 
 impl IngestionKind {
@@ -53,6 +54,8 @@ impl IngestionKind {
             "pdf" => Ok(Self::Pdf),
             "txt" => Ok(Self::Txt),
             "docx" => Ok(Self::Docx),
+            "csv" => Ok(Self::Csv),
+            "xlsx" => Ok(Self::Xlsx),
             _ => Err(IngestionError::UnsupportedFormat),
         }
     }
@@ -76,6 +79,17 @@ impl IngestionKind {
             }
             return Ok(Self::Docx);
         }
+        if lower.ends_with(".xlsx") {
+            if !bytes.starts_with(b"PK\x03\x04") {
+                return Err(IngestionError::MalformedDocument {
+                    reason: "XLSX ZIP header missing".to_owned(),
+                });
+            }
+            return Ok(Self::Xlsx);
+        }
+        if lower.ends_with(".csv") {
+            return Ok(Self::Csv);
+        }
         if lower.ends_with(".txt") {
             return Ok(Self::Txt);
         }
@@ -89,6 +103,8 @@ impl IngestionKind {
             Self::Pdf => "pdf",
             Self::Txt => "txt",
             Self::Docx => "docx",
+            Self::Csv => "csv",
+            Self::Xlsx => "xlsx",
         }
     }
 
@@ -99,7 +115,15 @@ impl IngestionKind {
             Self::Pdf => "pdf-lopdf-v1",
             Self::Txt => "txt-utf8-v1",
             Self::Docx => "docx-xml-v1",
+            Self::Csv => "csv-v1",
+            Self::Xlsx => "xlsx-calamine-v1",
         }
+    }
+
+    /// True when this format imports into isolated SQLite dataset snapshots instead of Qdrant text chunks.
+    #[must_use]
+    pub const fn is_spreadsheet(self) -> bool {
+        matches!(self, Self::Csv | Self::Xlsx)
     }
 }
 

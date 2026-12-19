@@ -13,7 +13,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, Mac};
 use http::HeaderMap;
 use http::header::{COOKIE, ORIGIN};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use zeo_security::{OwnerId, Principal, RequestId};
 
@@ -66,12 +66,8 @@ pub fn generate_opaque_token() -> Result<String, &'static str> {
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
-/// Compute lowercase hex SHA-256 digest of arbitrary bytes.
-#[must_use]
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    hex::encode(digest)
-}
+/// Compute lowercase hex SHA-256 digest (re-exported from `zeo_engine::util`).
+pub use zeo_engine::util::sha256_hex;
 
 /// Derive a stable, tab-safe CSRF token strictly from the raw `HttpOnly` session cookie.
 ///

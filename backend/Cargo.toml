@@ -21,8 +21,6 @@ getrandom.workspace = true
 hex.workspace = true
 hmac.workspace = true
 http.workspace = true
-lopdf.workspace = true
-quick-xml.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -37,8 +35,9 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 validator.workspace = true
-zip.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+lopdf.workspace = true
 tower.workspace = true
+zip.workspace = true

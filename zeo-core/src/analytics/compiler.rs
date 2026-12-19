@@ -1,0 +1,479 @@
+//! Safe typed analytics plan compiler (`Agent.md` §10).
+//!
+//! Validates every identifier, type, transform, operator, alias, formula guard,
+//! and limit before emitting fixed parameterized SQLite SQL.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::json;
+
+use crate::analytics::sql_validator::{AuthorizedSchema, SqlValidationLimits, validate_sql};
+use crate::analytics::{
+    AnalyticsError, AnalyticsLimits, AnalyticsPlan, COMPILER_VERSION, ColumnType,
+    DatasetColumnSchema, DatasetSheetSchema, DimensionTransform, FilterOp, FilterValue, MeasureOp,
+    ResultColumn, SortDirection,
+};
+use crate::util::sha256_hex;
+
+/// Bound literal parameter passed safely into `rusqlite` parameterized queries.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BoundParam {
+    Bool(i64),
+    Integer(i64),
+    Decimal(f64),
+    Text(String),
+}
+
+/// Validated, parameterized SQL query emitted exclusively by the compiler.
+#[derive(Debug, Clone)]
+pub struct CompiledQuery {
+    pub sql: String,
+    pub params: Vec<BoundParam>,
+    pub output_columns: Vec<ResultColumn>,
+    pub plan_hash: String,
+    pub limit: u32,
+    pub authorized_schema: AuthorizedSchema,
+}
+
+/// Validate `plan` strictly against `schema` and compile fixed parameterized SQLite SQL.
+pub fn compile_plan(
+    plan: &AnalyticsPlan,
+    schema: &DatasetSheetSchema,
+    limits: &AnalyticsLimits,
+) -> Result<CompiledQuery, AnalyticsError> {
+    if plan.sheet_id != schema.sheet_id || !is_safe_sheet_id(&plan.sheet_id) {
+        return Err(AnalyticsError::InvalidPlan {
+            reason: "unknown or invalid sheet_id".to_owned(),
+        });
+    }
+    if plan.limit == 0 || plan.limit > limits.max_query_limit {
+        return Err(AnalyticsError::InvalidPlan {
+            reason: "limit must be between 1 and max_query_limit".to_owned(),
+        });
+    }
+    if plan.dimensions.len() > limits.max_dimensions {
+        return Err(AnalyticsError::InvalidPlan {
+            reason: "too many dimensions".to_owned(),
+        });
+    }
+    if plan.measures.len() > limits.max_measures {
+        return Err(AnalyticsError::InvalidPlan {
+            reason: "too many measures".to_owned(),
+        });
+    }
+    if plan.filters.len() > limits.max_filters {
+        return Err(AnalyticsError::InvalidPlan {
+            reason: "too many filters".to_owned(),
+        });
+    }
+    if plan.dimensions.is_empty() && plan.measures.is_empty() {
+        return Err(AnalyticsError::InvalidPlan {
+            reason: "plan must request at least one dimension or measure".to_owned(),
+        });
+    }
+
+    let col_map: BTreeMap<&str, &DatasetColumnSchema> =
+        schema.columns.iter().map(|c| (c.id.as_str(), c)).collect();
+
+    let mut select_exprs: Vec<String> = Vec::new();
+    let mut group_positions: Vec<String> = Vec::new();
+    let mut output_columns: Vec<ResultColumn> = Vec::new();
+    let mut allowed_order_fields: BTreeSet<String> = BTreeSet::new();
+    let mut referenced_formula_col = false;
+
+    for (idx, dim) in plan.dimensions.iter().enumerate() {
+        let col = lookup_col(&col_map, &dim.column)?;
+        if col.has_formulas {
+            referenced_formula_col = true;
+        }
+        let (expr, alias, out_type) = match dim.transform {
+            DimensionTransform::Identity => (
+                col.id.clone(),
+                col.id.clone(),
+                sqlite_result_type(col.col_type),
+            ),
+            DimensionTransform::CalendarQuarter => {
+                if col.col_type != ColumnType::Date {
+                    return Err(AnalyticsError::InvalidPlan {
+                        reason: "calendar_quarter requires a date column".to_owned(),
+                    });
+                }
+                let expr = format!(
+                    "substr({c}, 1, 4) || '-Q' || (((CAST(substr({c}, 6, 2) AS INTEGER) - 1) / 3) + 1)",
+                    c = col.id
+                );
+                (expr, "quarter".to_owned(), "text")
+            }
+            DimensionTransform::CalendarMonth => {
+                if col.col_type != ColumnType::Date {
+                    return Err(AnalyticsError::InvalidPlan {
+                        reason: "calendar_month requires a date column".to_owned(),
+                    });
+                }
+                (
+                    format!("substr({}, 1, 7)", col.id),
+                    "month".to_owned(),
+                    "text",
+                )
+            }
+            DimensionTransform::CalendarYear => {
+                if col.col_type != ColumnType::Date {
+                    return Err(AnalyticsError::InvalidPlan {
+                        reason: "calendar_year requires a date column".to_owned(),
+                    });
+                }
+                (
+                    format!("substr({}, 1, 4)", col.id),
+                    "year".to_owned(),
+                    "text",
+                )
+            }
+        };
+
+        if !allowed_order_fields.insert(alias.clone()) {
+            return Err(AnalyticsError::InvalidPlan {
+                reason: format!("duplicate projected field alias '{alias}'"),
+            });
+        }
+
+        select_exprs.push(format!("{expr} AS {alias}"));
+        group_positions.push((idx + 1).to_string());
+        output_columns.push(ResultColumn {
+            key: alias.clone(),
+            label: if dim.transform == DimensionTransform::Identity {
+                col.original_name.clone()
+            } else {
+                alias
+            },
+            col_type: out_type.to_owned(),
+            currency: col.currency.clone(),
+            minor_unit_digits: col.minor_unit_digits,
+        });
+    }
+
+    for measure in &plan.measures {
+        if !is_safe_alias(&measure.alias) {
+            return Err(AnalyticsError::InvalidPlan {
+                reason: "measure alias must match [a-z][a-z0-9_]{0,63}".to_owned(),
+            });
+        }
+        if !allowed_order_fields.insert(measure.alias.clone()) {
+            return Err(AnalyticsError::InvalidPlan {
+                reason: format!("duplicate projected field alias '{}'", measure.alias),
+            });
+        }
+
+        let (expr, col_type_str, currency, digits, label) = match measure.op {
+            MeasureOp::RowCount => (
+                "COUNT(*)".to_owned(),
+                "integer",
+                None,
+                None,
+                measure.alias.clone(),
+            ),
+            MeasureOp::NonNullCount => {
+                let col_id =
+                    measure
+                        .column
+                        .as_deref()
+                        .ok_or_else(|| AnalyticsError::InvalidPlan {
+                            reason: "non_null_count requires a column".to_owned(),
+                        })?;
+                let col = lookup_col(&col_map, col_id)?;
+                if col.has_formulas {
+                    referenced_formula_col = true;
+                }
+                (
+                    format!("COUNT({})", col.id),
+                    "integer",
+                    None,
+                    None,
+                    measure.alias.clone(),
+                )
+            }
+            MeasureOp::DistinctCount => {
+                let col_id =
+                    measure
+                        .column
+                        .as_deref()
+                        .ok_or_else(|| AnalyticsError::InvalidPlan {
+                            reason: "distinct_count requires a column".to_owned(),
+                        })?;
+                let col = lookup_col(&col_map, col_id)?;
+                if col.has_formulas {
+                    referenced_formula_col = true;
+                }
+                (
+                    format!("COUNT(DISTINCT {})", col.id),
+                    "integer",
+                    None,
+                    None,
+                    measure.alias.clone(),
+                )
+            }
+            MeasureOp::Sum | MeasureOp::Avg | MeasureOp::Min | MeasureOp::Max => {
+                let col_id =
+                    measure
+                        .column
+                        .as_deref()
+                        .ok_or_else(|| AnalyticsError::InvalidPlan {
+                            reason: "numeric aggregation requires a column".to_owned(),
+                        })?;
+                let col = lookup_col(&col_map, col_id)?;
+                if col.has_formulas {
+                    referenced_formula_col = true;
+                }
+                if !col.col_type.is_numeric()
+                    && !matches!(measure.op, MeasureOp::Min | MeasureOp::Max)
+                {
+                    return Err(AnalyticsError::InvalidPlan {
+                        reason: "sum/avg requires a numeric column".to_owned(),
+                    });
+                }
+                let fn_name = match measure.op {
+                    MeasureOp::Sum => "SUM",
+                    MeasureOp::Avg => "AVG",
+                    MeasureOp::Min => "MIN",
+                    MeasureOp::Max => "MAX",
+                    _ => "SUM",
+                };
+                let out_type = if measure.op == MeasureOp::Avg {
+                    "decimal"
+                } else {
+                    sqlite_result_type(col.col_type)
+                };
+                (
+                    format!("{fn_name}({})", col.id),
+                    out_type,
+                    col.currency.clone(),
+                    col.minor_unit_digits,
+                    measure.alias.clone(),
+                )
+            }
+        };
+
+        select_exprs.push(format!("{expr} AS {}", measure.alias));
+        output_columns.push(ResultColumn {
+            key: measure.alias.clone(),
+            label,
+            col_type: col_type_str.to_owned(),
+            currency,
+            minor_unit_digits: digits,
+        });
+    }
+
+    // Always append exact group row count (rows_matched) and non-null count for the first numeric measure.
+    select_exprs.push("COUNT(*) AS _rows_matched".to_owned());
+    output_columns.push(ResultColumn {
+        key: "rows_matched".to_owned(),
+        label: "rows_matched".to_owned(),
+        col_type: "integer".to_owned(),
+        currency: None,
+        minor_unit_digits: None,
+    });
+
+    if let Some(first_val_col) = plan.measures.iter().find_map(|m| {
+        if matches!(
+            m.op,
+            MeasureOp::Sum | MeasureOp::Avg | MeasureOp::Min | MeasureOp::Max
+        ) {
+            m.column.as_deref()
+        } else {
+            None
+        }
+    }) {
+        select_exprs.push(format!("COUNT({first_val_col}) AS _amounts_counted"));
+        output_columns.push(ResultColumn {
+            key: "amounts_counted".to_owned(),
+            label: "amounts_counted".to_owned(),
+            col_type: "integer".to_owned(),
+            currency: None,
+            minor_unit_digits: None,
+        });
+    }
+
+    let mut where_clauses = Vec::new();
+    let mut params = Vec::new();
+    for filter in &plan.filters {
+        let col = lookup_col(&col_map, &filter.column)?;
+        if col.has_formulas {
+            referenced_formula_col = true;
+        }
+        match filter.op {
+            FilterOp::IsNull => {
+                where_clauses.push(format!("{} IS NULL", col.id));
+            }
+            FilterOp::IsNotNull => {
+                where_clauses.push(format!("{} IS NOT NULL", col.id));
+            }
+            op => {
+                let Some(val) = &filter.value else {
+                    return Err(AnalyticsError::InvalidPlan {
+                        reason: "filter operator requires a literal value".to_owned(),
+                    });
+                };
+                let sql_op = match op {
+                    FilterOp::Eq => "=",
+                    FilterOp::Ne => "!=",
+                    FilterOp::Gt => ">",
+                    FilterOp::Gte => ">=",
+                    FilterOp::Lt => "<",
+                    FilterOp::Lte => "<=",
+                    FilterOp::IsNull | FilterOp::IsNotNull => "=",
+                };
+                params.push(coerce_filter_param(val, col.col_type)?);
+                where_clauses.push(format!("{} {sql_op} ?", col.id));
+            }
+        }
+    }
+
+    // Agent.md §10: refuse calculations touching formula cells unless explicitly acknowledged.
+    if referenced_formula_col && !plan.allow_cached_formulas {
+        return Err(AnalyticsError::UnsupportedFormula {
+            reason: "plan depends on formula cells; set allow_cached_formulas=true only after reviewing warning"
+                .to_owned(),
+        });
+    }
+
+    let mut sql = format!(
+        "SELECT {} FROM {}",
+        select_exprs.join(", "),
+        schema.sheet_id
+    );
+    if !where_clauses.is_empty() {
+        sql.push_str(" WHERE ");
+        sql.push_str(&where_clauses.join(" AND "));
+    }
+    if !group_positions.is_empty() {
+        sql.push_str(" GROUP BY ");
+        sql.push_str(&group_positions.join(", "));
+    }
+
+    if !plan.order.is_empty() {
+        let mut order_parts = Vec::with_capacity(plan.order.len());
+        for ord in &plan.order {
+            if !allowed_order_fields.contains(&ord.field) {
+                return Err(AnalyticsError::InvalidPlan {
+                    reason: format!("order field '{}' is not a projected column", ord.field),
+                });
+            }
+            let dir = match ord.direction {
+                SortDirection::Asc => "ASC",
+                SortDirection::Desc => "DESC",
+            };
+            order_parts.push(format!("{} {dir}", ord.field));
+        }
+        sql.push_str(" ORDER BY ");
+        sql.push_str(&order_parts.join(", "));
+    }
+
+    // Fetch limit + 1 to detect truncation accurately without lying about completeness.
+    sql.push_str(&format!(" LIMIT {}", u64::from(plan.limit) + 1));
+
+    // Build deny-by-default authorization contract from trusted schema metadata.
+    let authorized_schema = AuthorizedSchema::empty().with_table(
+        &schema.sheet_id,
+        schema.columns.iter().map(|c| c.id.as_str()),
+    );
+
+    // Independently validate the compiled SQL through the AST allowlist & single-statement check.
+    let validation_limits = SqlValidationLimits::default();
+    let validated = validate_sql(&sql, &authorized_schema, &validation_limits)?;
+    if validated.placeholder_count != params.len() {
+        return Err(AnalyticsError::InvalidPlan {
+            reason: "compiled placeholder count mismatch".to_owned(),
+        });
+    }
+
+    let plan_hash = sha256_hex(
+        json!({
+            "compiler": COMPILER_VERSION,
+            "plan": plan,
+        })
+        .to_string()
+        .as_bytes(),
+    );
+
+    Ok(CompiledQuery {
+        sql: validated.sql,
+        params,
+        output_columns,
+        plan_hash,
+        limit: plan.limit,
+        authorized_schema,
+    })
+}
+
+fn lookup_col<'a>(
+    col_map: &'a BTreeMap<&str, &DatasetColumnSchema>,
+    col_id: &str,
+) -> Result<&'a DatasetColumnSchema, AnalyticsError> {
+    if !is_safe_column_id(col_id) {
+        return Err(AnalyticsError::InvalidPlan {
+            reason: format!("disallowed column identifier '{col_id}'"),
+        });
+    }
+    col_map
+        .get(col_id)
+        .copied()
+        .ok_or_else(|| AnalyticsError::InvalidPlan {
+            reason: format!("unknown column identifier '{col_id}'"),
+        })
+}
+
+fn coerce_filter_param(
+    val: &FilterValue,
+    col_type: ColumnType,
+) -> Result<BoundParam, AnalyticsError> {
+    match (val, col_type) {
+        (FilterValue::Text(s), ColumnType::Date | ColumnType::String) => {
+            Ok(BoundParam::Text(s.clone()))
+        }
+        (FilterValue::Integer(i), ColumnType::IntegerMinorUnits | ColumnType::Integer) => {
+            Ok(BoundParam::Integer(*i))
+        }
+        (FilterValue::Integer(i), ColumnType::Decimal) => Ok(BoundParam::Decimal(*i as f64)),
+        (FilterValue::Decimal(f), ColumnType::Decimal) => {
+            if !f.is_finite() {
+                return Err(AnalyticsError::InvalidPlan {
+                    reason: "filter decimal must be finite".to_owned(),
+                });
+            }
+            Ok(BoundParam::Decimal(*f))
+        }
+        (FilterValue::Bool(b), ColumnType::Boolean) => Ok(BoundParam::Bool(if *b { 1 } else { 0 })),
+        _ => Err(AnalyticsError::InvalidPlan {
+            reason: "filter literal type does not match column type".to_owned(),
+        }),
+    }
+}
+
+fn is_safe_sheet_id(raw: &str) -> bool {
+    raw.strip_prefix('s')
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn is_safe_column_id(raw: &str) -> bool {
+    raw.strip_prefix('c')
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn is_safe_alias(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+}
+
+const fn sqlite_result_type(col_type: ColumnType) -> &'static str {
+    match col_type {
+        ColumnType::IntegerMinorUnits => "currency_minor_units",
+        ColumnType::Integer => "integer",
+        ColumnType::Decimal => "decimal",
+        ColumnType::Date => "date",
+        ColumnType::String | ColumnType::Boolean => "text",
+    }
+}

@@ -12,7 +12,6 @@ use crate::auth::{
 };
 use crate::blob_store::{BlobStatus, BlobStoreError, generate_blob_key};
 use crate::error::AppError;
-use crate::ingestion::{IngestionError, IngestionKind};
 use crate::repositories::documents_repo::{
     self, DatasetSchemaView, DocumentStatusView, DocumentSummary,
 };
@@ -22,6 +21,7 @@ use crate::repositories::jobs_repo::{
 use crate::repositories::{RepoError, auth_repo, decode_offset_cursor, normalize_limit};
 use crate::routes::query_params;
 use crate::state::AppState;
+use zeo_engine::ingestion::{IngestionError, IngestionKind};
 
 /// Paginated response returned by `GET /api/v1/documents`.
 #[derive(Debug, Serialize)]

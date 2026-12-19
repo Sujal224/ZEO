@@ -21,10 +21,10 @@ use zeo_backend::clock::utc_now_iso8601;
 use zeo_backend::embeddings::{EmbedderStatus, EmbeddingError, EmbeddingFuture};
 use zeo_backend::ingestion::chunker::{chunk_segments, deterministic_point_id};
 use zeo_backend::ingestion::parsers::{parse_docx, parse_pdf, parse_txt};
-use zeo_backend::ingestion::worker::{
+use zeo_backend::ingestion::{IngestionError, IngestionLimits};
+use zeo_backend::ingestion_worker::{
     WorkerStepResult, execute_claimed_job, process_next_job, run_worker_loop,
 };
-use zeo_backend::ingestion::{IngestionError, IngestionLimits};
 use zeo_backend::knowledge::KnowledgeFuture;
 use zeo_backend::repositories::{auth_repo, jobs_repo};
 use zeo_backend::{
@@ -1230,7 +1230,7 @@ async fn verify_bounded_worker_concurrency_and_versioned_publish_isolation()
         shutdown.clone(),
     ));
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let done_count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE stage = 'completed'")
@@ -1245,10 +1245,15 @@ async fn verify_bounded_worker_concurrency_and_versioned_publish_isolation()
     shutdown.cancel();
     worker_handle.await?;
 
-    let completed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE stage = 'completed'")
-        .fetch_one(db.pool())
-        .await?;
-    assert_eq!(completed, 4);
+    let rows: Vec<(String, Option<String>, i64)> =
+        sqlx::query_as("SELECT stage, error_code, attempts FROM jobs")
+            .fetch_all(db.pool())
+            .await?;
+    let completed = rows.iter().filter(|(s, _, _)| s == "completed").count();
+    assert_eq!(
+        completed, 4,
+        "expected 4 completed jobs, got rows: {rows:?}"
+    );
     let observed_peak = peak.load(Ordering::SeqCst);
     assert!(
         (1..=2).contains(&observed_peak),

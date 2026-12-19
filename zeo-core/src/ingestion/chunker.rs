@@ -3,8 +3,8 @@
 use uuid::Uuid;
 use zeo_security::OwnerId;
 
-use crate::auth::sha256_hex;
 use crate::ingestion::{ExtractedSegment, IngestionLimits};
+use crate::util::sha256_hex;
 
 /// Chunk ready for embedding and Qdrant upsert.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,18 +1,9 @@
-//! ZEO backend application infrastructure (Phase 03.1 + 03.2 + 03.2b + 03.3).
+//! ZEO backend application infrastructure.
 //!
-//! Responsibilities through Phase 03.3:
-//! - Validated configuration loading
-//! - Structured redacted error handling (`Agent.md` Section 6)
-//! - Structured tracing & sanitized request ID propagation
-//! - Baseline HTTP security headers, body limits, and request timeouts
-//! - Qdrant primary knowledge & retrieval store (REST/HTTP adapter)
-//! - Lightweight SQLite WAL operational database, foreign-key enforcement, and migrations
-//! - Owner-scoped SQLite repositories (auth, documents, conversations, runs, metrics, audit)
-//! - Server-side session cookies, deterministic HMAC CSRF derivation, and Origin checks
-//! - Versioned `/api/v1` routes + embedded OpenAPI 3.1 contract (`contracts/openapi.yaml`)
-//! - Bounded SSE streaming with monotonic sequence IDs, heartbeats, cancellation & atomic commit
-//! - Process liveness (`/health`) and live readiness (`/ready`) probes
-//! - Graceful shutdown coordination via `CancellationToken`
+//! Pure intelligence, parsing, chunking, embeddings contracts, AST SQL validation,
+//! safe SQL compilation, and isolated snapshot analytics live in `zeo-engine`.
+//! This crate owns HTTP transport, auth/CSRF, SQLite operational repositories,
+//! private `BlobStore`, Qdrant client, durable job workers, SSE framing, and lifecycle.
 
 pub mod app;
 pub mod auth;
@@ -20,9 +11,8 @@ pub mod blob_store;
 pub mod clock;
 pub mod config;
 pub mod db;
-pub mod embeddings;
 pub mod error;
-pub mod ingestion;
+pub mod ingestion_worker;
 pub mod knowledge;
 pub mod repositories;
 pub mod routes;
@@ -30,6 +20,9 @@ pub mod shutdown;
 pub mod state;
 pub mod streaming;
 pub mod telemetry;
+
+// Clean re-exports from `zeo-engine` so backend callers & tests stay concise.
+pub use zeo_engine::{analytics, embeddings, ingestion};
 
 pub use app::build_router;
 pub use auth::{
@@ -42,16 +35,14 @@ pub use blob_store::{
 };
 pub use config::{AppConfig, AppEnv, ConfigError, LogFormat};
 pub use db::{Database, DatabaseError};
-pub use embeddings::{
-    Embedder, EmbedderStatus, EmbeddingError, UnconfiguredEmbedder, validate_embedding_batch,
-};
 pub use error::{AppError, ErrorBody, ErrorCode, ErrorEnvelope};
-pub use ingestion::{
-    ExtractedSegment, ExtractionResult, IngestionError, IngestionKind, IngestionLimits,
-};
 pub use knowledge::{
     KnowledgeChunk, KnowledgeError, KnowledgeHit, KnowledgeSearchScope, KnowledgeStatus,
     KnowledgeStore, QdrantKnowledgeStore, UnconfiguredKnowledgeStore,
 };
 pub use state::{AppState, DatabaseStatus};
 pub use streaming::ActiveRuns;
+pub use zeo_engine::{
+    Embedder, EmbedderStatus, EmbeddingError, ExtractedSegment, ExtractionResult, IngestionError,
+    IngestionKind, IngestionLimits, UnconfiguredEmbedder, validate_embedding_batch,
+};

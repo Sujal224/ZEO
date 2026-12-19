@@ -14,14 +14,20 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use crate::blob_store::{BlobStore, BlobStoreError};
+use zeo_engine::analytics::AnalyticsLimits;
+use zeo_engine::analytics::importer::{build_snapshot_sqlite, import_csv, import_xlsx};
+use zeo_engine::embeddings::{Embedder, EmbeddingError, validate_embedding_batch};
+use zeo_engine::ingestion::chunker::{chunk_segments, manifest_hash};
+use zeo_engine::ingestion::parsers::parse_document;
+use zeo_engine::ingestion::{IngestionKind, IngestionLimits};
+use zeo_engine::util::sha256_hex;
+
+use crate::blob_store::{BlobStore, BlobStoreError, generate_blob_key};
+use crate::clock::utc_now_iso8601;
 use crate::db::Database;
-use crate::embeddings::{Embedder, EmbeddingError, validate_embedding_batch};
-use crate::ingestion::chunker::{chunk_segments, manifest_hash};
-use crate::ingestion::parsers::parse_document;
-use crate::ingestion::{IngestionKind, IngestionLimits};
 use crate::knowledge::{KnowledgeChunk, KnowledgeStore};
 use crate::repositories::jobs_repo::{self, PublishRevisionParams};
+use uuid::Uuid;
 
 /// Outcome of attempting to process one queued/reclaimed ingestion job.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,7 +144,7 @@ pub async fn execute_claimed_job(
         }
     };
 
-    // 2. EXTRACTING: run bounded parser on blocking pool (never block Tokio worker threads).
+    // 2. EXTRACTING: spreadsheets import into sealed read-only SQLite snapshots (Agent.md §10).
     let _ = jobs_repo::update_revision_stage(
         db.pool(),
         &job.job_id,
@@ -150,6 +156,11 @@ pub async fn execute_claimed_job(
     )
     .await;
 
+    if kind.is_spreadsheet() {
+        return execute_spreadsheet_job(db, blobs, &job, kind, bytes).await;
+    }
+
+    // Text-bearing docs: run bounded parser on blocking pool (never block Tokio worker threads).
     let parse_limits = limits.clone();
     let parsed =
         tokio::task::spawn_blocking(move || parse_document(kind, &bytes, &parse_limits)).await;
@@ -535,4 +546,226 @@ fn repo_to_sqlx(err: crate::repositories::RepoError) -> sqlx::Error {
         crate::repositories::RepoError::Database(e) => e,
         other => sqlx::Error::Protocol(other.to_string()),
     }
+}
+
+async fn execute_spreadsheet_job(
+    db: &Database,
+    blobs: Arc<dyn BlobStore>,
+    job: &jobs_repo::ClaimedJob,
+    kind: IngestionKind,
+    bytes: Vec<u8>,
+) -> Result<WorkerStepResult, sqlx::Error> {
+    let analytics_limits = AnalyticsLimits::default();
+    let parse_limits = analytics_limits.clone();
+
+    let imported = tokio::task::spawn_blocking(move || match kind {
+        IngestionKind::Csv => import_csv(&bytes, &parse_limits),
+        IngestionKind::Xlsx => import_xlsx(&bytes, &parse_limits),
+        _ => Err(
+            zeo_engine::analytics::AnalyticsError::MalformedSpreadsheet {
+                reason: "unexpected non-spreadsheet kind".to_owned(),
+            },
+        ),
+    })
+    .await;
+
+    let sheets = match imported {
+        Ok(Ok(s)) => s,
+        Ok(Err(err)) => {
+            let code = err.error_code();
+            let _ = jobs_repo::fail_or_retry_job(
+                db.pool(),
+                &job.job_id,
+                &job.lease_token,
+                &job.revision_id,
+                job.attempts,
+                job.max_attempts,
+                code,
+                false,
+                "failed",
+            )
+            .await;
+            return Ok(WorkerStepResult::Failed {
+                job_id: job.job_id.clone(),
+                error_code: code.to_owned(),
+            });
+        }
+        Err(_) => {
+            let _ = jobs_repo::fail_or_retry_job(
+                db.pool(),
+                &job.job_id,
+                &job.lease_token,
+                &job.revision_id,
+                job.attempts,
+                job.max_attempts,
+                "PARSER_PANIC",
+                false,
+                "failed",
+            )
+            .await;
+            return Ok(WorkerStepResult::Failed {
+                job_id: job.job_id.clone(),
+                error_code: "PARSER_PANIC".to_owned(),
+            });
+        }
+    };
+
+    let total_rows: i64 = sheets
+        .iter()
+        .map(|s| i64::try_from(s.schema.row_count).unwrap_or(0))
+        .sum();
+
+    let _ = jobs_repo::update_revision_stage(
+        db.pool(),
+        &job.job_id,
+        &job.lease_token,
+        &job.revision_id,
+        "indexing",
+        Some(total_rows),
+        None,
+    )
+    .await;
+
+    let mut stored_keys: Vec<String> = Vec::with_capacity(sheets.len());
+    let mut manifest_input = String::new();
+    let now = utc_now_iso8601();
+
+    for sheet in &sheets {
+        let sealed = match build_snapshot_sqlite(sheet).await {
+            Ok(snap) => snap,
+            Err(_) => {
+                for key in &stored_keys {
+                    let _ = blobs.delete(key).await;
+                }
+                let _ = jobs_repo::fail_or_retry_job(
+                    db.pool(),
+                    &job.job_id,
+                    &job.lease_token,
+                    &job.revision_id,
+                    job.attempts,
+                    job.max_attempts,
+                    "SNAPSHOT_BUILD_FAILED",
+                    false,
+                    "failed",
+                )
+                .await;
+                return Ok(WorkerStepResult::Failed {
+                    job_id: job.job_id.clone(),
+                    error_code: "SNAPSHOT_BUILD_FAILED".to_owned(),
+                });
+            }
+        };
+
+        let snap_key = generate_blob_key("snap");
+        if blobs
+            .put_bytes(
+                &snap_key,
+                &sealed.sqlite_bytes,
+                analytics_limits.max_snapshot_bytes,
+            )
+            .await
+            .is_err()
+        {
+            for key in &stored_keys {
+                let _ = blobs.delete(key).await;
+            }
+            let _ = jobs_repo::fail_or_retry_job(
+                db.pool(),
+                &job.job_id,
+                &job.lease_token,
+                &job.revision_id,
+                job.attempts,
+                job.max_attempts,
+                "BLOB_IO_ERROR",
+                true,
+                "failed",
+            )
+            .await;
+            return Ok(WorkerStepResult::Failed {
+                job_id: job.job_id.clone(),
+                error_code: "BLOB_IO_ERROR".to_owned(),
+            });
+        }
+        stored_keys.push(snap_key.clone());
+        manifest_input.push_str(&sealed.sha256_hex);
+        manifest_input.push('\n');
+
+        let dataset_id = format!("ds_{}", Uuid::new_v4().simple());
+        let schema_json = serde_json::to_string(&sheet.schema).unwrap_or_else(|_| "{}".to_owned());
+        let warnings_json =
+            serde_json::to_string(&sheet.warnings).unwrap_or_else(|_| "[]".to_owned());
+        let row_count = i64::try_from(sheet.schema.row_count).unwrap_or(0);
+
+        sqlx::query(
+            "INSERT INTO datasets
+             (id, revision_id, owner_id, sheet_id, sheet_name, schema_json, snapshot_key, snapshot_hash, row_count, warnings_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(revision_id, sheet_id) DO UPDATE SET
+               schema_json = excluded.schema_json,
+               snapshot_key = excluded.snapshot_key,
+               snapshot_hash = excluded.snapshot_hash,
+               row_count = excluded.row_count,
+               warnings_json = excluded.warnings_json",
+        )
+        .bind(&dataset_id)
+        .bind(&job.revision_id)
+        .bind(job.owner_id.to_string())
+        .bind(&sheet.schema.sheet_id)
+        .bind(&sheet.schema.sheet_name)
+        .bind(&schema_json)
+        .bind(&snap_key)
+        .bind(&sealed.sha256_hex)
+        .bind(row_count)
+        .bind(&warnings_json)
+        .bind(&now)
+        .execute(db.pool())
+        .await?;
+    }
+
+    let _ = jobs_repo::update_revision_stage(
+        db.pool(),
+        &job.job_id,
+        &job.lease_token,
+        &job.revision_id,
+        "verifying",
+        Some(total_rows),
+        None,
+    )
+    .await;
+
+    let manifest = sha256_hex(manifest_input.as_bytes());
+    let published = jobs_repo::publish_revision_atomic(
+        db.pool(),
+        PublishRevisionParams {
+            job_id: &job.job_id,
+            lease_token: &job.lease_token,
+            owner_id: job.owner_id,
+            document_id: &job.document_id,
+            revision_id: &job.revision_id,
+            revision_number: job.revision_number,
+            expected_previous_revision: job.expected_previous_revision,
+            embedding_profile: kind.parser_profile(),
+            qdrant_collection: "sqlite_snapshot",
+            vector_count: 0,
+            page_or_row_count: total_rows,
+            manifest_hash: &manifest,
+        },
+    )
+    .await
+    .map_err(repo_to_sqlx)?;
+
+    if !published {
+        for key in &stored_keys {
+            let _ = blobs.delete(key).await;
+        }
+        return Ok(WorkerStepResult::AbortedStaleLease {
+            job_id: job.job_id.clone(),
+        });
+    }
+
+    Ok(WorkerStepResult::Published {
+        job_id: job.job_id.clone(),
+        revision_id: job.revision_id.clone(),
+        vector_count: 0,
+    })
 }

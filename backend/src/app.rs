@@ -22,7 +22,7 @@ use zeo_security::headers::{
 
 use crate::error::{AppError, ErrorCode, json_error_response};
 use crate::routes::{
-    chat, conversations, documents, health, metrics, models, openapi, runs, session,
+    analytics, chat, conversations, documents, health, metrics, models, openapi, runs, session,
 };
 use crate::state::AppState;
 
@@ -75,6 +75,7 @@ pub fn build_router(state: AppState) -> Router {
             get(conversations::get_conversation).delete(conversations::delete_conversation),
         )
         .route("/chat", post(chat::post_chat))
+        .route("/analytics/query", post(analytics::run_analytics_query))
         .route("/runs/{id}", get(runs::get_run))
         .route("/runs/{id}/cancel", post(runs::cancel_run))
         .route("/runs/{id}/sources/{ref}", get(runs::get_run_source))
