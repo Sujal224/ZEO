@@ -3,9 +3,11 @@ import {
   ApiError,
   fetchSession,
   getCsrfToken,
+  reindexDocument,
   setCsrfToken,
   streamLiveChat,
   uploadDocument,
+  waitForDocumentsReady,
 } from "@/lib/api";
 
 afterEach(() => {
@@ -169,5 +171,82 @@ describe("API client contract", () => {
     );
     expect(streamed.kind).toBe("streamed");
     expect(received).toEqual(["run.started", "text.delta", "run.completed"]);
+  });
+
+  it("polls document status until ready before chatting", async () => {
+    const stages = ["queued", "extracting", "ready"];
+    let call = 0;
+    const seenStages: string[] = [];
+    const result = await waitForDocumentsReady(["doc_pdf"], {
+      pollIntervalMs: 1,
+      timeoutMs: 2_000,
+      onStage: (stage) => seenStages.push(stage),
+      statusFetcher: async (id) => {
+        const stage = stages[Math.min(call++, stages.length - 1)] ?? "ready";
+        return {
+          id,
+          kind: "pdf",
+          display_name: "Report.pdf",
+          visibility: "active",
+          active_revision: stage === "ready" ? 1 : null,
+          latest_revision_id: "rev_1",
+          latest_revision_number: 1,
+          stage,
+          page_or_row_count: stage === "ready" ? 4 : null,
+          vector_count: stage === "ready" ? 4 : null,
+          qdrant_collection: stage === "ready" ? "profile:test" : null,
+          error_code: null,
+          updated_at: "2026-12-20T00:00:00Z",
+        };
+      },
+    });
+    expect(result).toEqual({ ok: true });
+    expect(seenStages).toEqual(["queued", "extracting"]);
+    expect(call).toBe(3);
+  });
+
+  it("fails fast with plain-English message when ingestion stops at NEEDS_OCR", async () => {
+    const result = await waitForDocumentsReady(["doc_scan"], {
+      pollIntervalMs: 1,
+      timeoutMs: 2_000,
+      statusFetcher: async (id) => ({
+        id,
+        kind: "pdf",
+        display_name: "Scan.pdf",
+        visibility: "active",
+        active_revision: null,
+        latest_revision_id: "rev_1",
+        latest_revision_number: 1,
+        stage: "needs_input",
+        page_or_row_count: null,
+        vector_count: null,
+        qdrant_collection: null,
+        error_code: "NEEDS_OCR",
+        updated_at: "2026-12-20T00:00:00Z",
+      }),
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("NEEDS_OCR");
+      expect(result.message).toMatch(/readable text/i);
+    }
+  });
+
+  it("sends CSRF and Idempotency-Key headers on reindex requests", async () => {
+    setCsrfToken("csrf_reindex");
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({}), {
+        status: 202,
+        headers: { "content-type": "application/json" },
+      })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await reindexDocument("doc_123", "idem_reindex_1");
+    const reindexCall = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(reindexCall[0]).toBe("/api/v1/documents/doc_123/reindex");
+    const headers = reindexCall[1].headers as Record<string, string>;
+    expect(headers["X-CSRF-Token"]).toBe("csrf_reindex");
+    expect(headers["Idempotency-Key"]).toBe("idem_reindex_1");
   });
 });

@@ -5,6 +5,11 @@ import { useRouter } from "next/navigation";
 import { motion } from "motion/react";
 import { DirectionalMark } from "@/components/brand/directional-mark";
 import { KineticComposer } from "@/components/composer/kinetic-composer";
+import {
+  useConversationsQuery,
+  useCreateConversationMutation,
+  useSessionQuery,
+} from "@/hooks/use-zeo-api";
 import { KINETIC_EASE } from "@/lib/motion";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 
@@ -14,9 +19,25 @@ import { useWorkspaceStore } from "@/stores/workspace-store";
  */
 export default function IndexViewPage() {
   const router = useRouter();
-  const conversations = useWorkspaceStore((s) => s.conversations);
+  const localConversations = useWorkspaceStore((s) => s.conversations);
   const setSearchOpen = useWorkspaceStore((s) => s.setSearchOpen);
   const setSettingsOpen = useWorkspaceStore((s) => s.setSettingsOpen);
+  const mode = useWorkspaceStore((s) => s.mode);
+  const model = useWorkspaceStore((s) => s.model);
+  const setDraft = useWorkspaceStore((s) => s.setDraft);
+  const sessionQuery = useSessionQuery();
+  const conversationsQuery = useConversationsQuery(sessionQuery.isLive);
+  const createConv = useCreateConversationMutation();
+  const conversations =
+    sessionQuery.isLive && conversationsQuery.data
+      ? conversationsQuery.data.items.map((item, idx) => ({
+          id: item.id,
+          index: String(idx + 1).padStart(2, "0"),
+          title: item.title?.trim() || "Untitled conversation",
+          sourceLabel: `${item.message_count} messages`,
+          lastOpened: new Date(item.updated_at).toLocaleDateString(),
+        }))
+      : localConversations;
 
   return (
     <div className="flex min-h-dvh w-full bg-[var(--titanium)]">
@@ -54,7 +75,7 @@ export default function IndexViewPage() {
                 Conversations
               </Link>
               <Link href="/data-control" className="transition-opacity hover:opacity-65">
-                Data Control
+                Files
               </Link>
               <button
                 type="button"
@@ -130,6 +151,16 @@ export default function IndexViewPage() {
                     </td>
                   </tr>
                 ))}
+                {conversations.length === 0 && (
+                  <tr className="border-b border-[var(--alloy)]">
+                    <td
+                      colSpan={5}
+                      className="py-10 text-center font-sans text-[15px] text-[var(--slate)]"
+                    >
+                      No conversations yet. Ask a question below to begin.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </motion.div>
@@ -143,8 +174,19 @@ export default function IndexViewPage() {
           >
             <p className="mono-label whitespace-nowrap lg:pl-[2px]">NEW CHAT</p>
             <KineticComposer
-              onSend={({ prompt }) => {
-                router.push(`/chat/quarterly-revenue?q=${encodeURIComponent(prompt)}`);
+              onSend={async ({ prompt }) => {
+                const trimmed = prompt.trim();
+                if (!trimmed) return;
+                setDraft("");
+                if (sessionQuery.isLive) {
+                  const title = trimmed.length > 48 ? `${trimmed.slice(0, 48)}…` : trimmed;
+                  const created = await createConv.mutateAsync(title);
+                  router.push(
+                    `/chat/${created.id}?q=${encodeURIComponent(trimmed)}&mode=${mode}&model=${model}`
+                  );
+                } else {
+                  router.push(`/chat/conv-${Date.now()}?q=${encodeURIComponent(trimmed)}`);
+                }
               }}
             />
           </motion.div>

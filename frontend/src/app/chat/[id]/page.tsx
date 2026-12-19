@@ -3,7 +3,8 @@
 import { Suspense, use, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
-import { Menu, PanelLeftOpen } from "lucide-react";
+import { motion } from "motion/react";
+import { Check, Copy, Menu, PanelLeftOpen, RotateCcw } from "lucide-react";
 import { FocusSidebar } from "@/components/layout/focus-sidebar";
 import { KineticComposer } from "@/components/composer/kinetic-composer";
 import { ProcessingIndicator } from "@/components/brand/processing-indicator";
@@ -17,9 +18,19 @@ import {
   useUploadDocumentMutation,
   zeoKeys,
 } from "@/hooks/use-zeo-api";
-import { ApiError, cancelRun, getRun, getRunSource, streamLiveChat } from "@/lib/api";
+import {
+  ApiError,
+  cancelRun,
+  friendlyErrorMessage,
+  generateIdempotencyKey,
+  getRun,
+  getRunSource,
+  streamLiveChat,
+  waitForDocumentsReady,
+} from "@/lib/api";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { CONVERSATION_MESSAGES } from "@/lib/fixtures";
+import { KINETIC_EASE } from "@/lib/motion";
 import type {
   ChatMessage,
   CitationRef,
@@ -41,17 +52,24 @@ function mapStageToPhase(name: string): ProcessingPhase {
   return "perception";
 }
 
+function statusNoteForMessage(msg: ChatMessage): string | null {
+  if (msg.status === "provisional") return null;
+  if (msg.outcome === "abstention") return "Insufficient evidence in selected sources";
+  if (msg.outcome === "partial") return "Partial answer — check cited sources";
+  if (msg.status === "cancelled") return "Stopped";
+  if (msg.status === "interrupted") return "Couldn't finish response";
+  return null;
+}
+
 function ChatPageInner({
   id,
   initialQuery,
-  initialSource,
   initialSourceIds,
   initialMode,
   initialModel,
 }: {
   id: string;
   initialQuery: string | null;
-  initialSource: string | null;
   initialSourceIds: string[];
   initialMode: ZeoMode | null;
   initialModel: ModelAlias | null;
@@ -73,7 +91,7 @@ function ChatPageInner({
   const detailQuery = useConversationDetailQuery(id, isLiveThread);
   const uploadDoc = useUploadDocumentMutation();
 
-  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+  const [localMessages, setLocalMessages] = useState<ChatMessage[] | null>(() => {
     const seeded = CONVERSATION_MESSAGES[id];
     if (seeded) return seeded;
     if (initialQuery && !isLiveThread) {
@@ -92,59 +110,84 @@ function ChatPageInner({
         {
           id: "a_init",
           role: "assistant",
-          outcome: "abstention",
-          status: "complete",
-          content:
-            "No live backend session is active yet. Start `zeo-backend`, establish a session cookie, and reload to stream grounded answers from `/api/v1/chat`" +
-            (initialSource ? ` against **${initialSource}**.` : "."),
+          outcome: "clarification",
+          status: "interrupted",
+          content: "The assistant is temporarily unavailable. Please try again in a moment.",
           citations: [],
           tables: [],
           charts: [],
-          warnings: [
-            {
-              code: "DEPENDENCY_UNAVAILABLE",
-              message: "Preview mode — live /api/v1/chat session is not connected.",
-            },
-          ],
+          warnings: [],
           createdAt: new Date().toISOString(),
         },
       ];
     }
-    return [];
+    return null;
   });
 
+  const serverMessages: ChatMessage[] =
+    isLiveThread && detailQuery.data
+      ? detailQuery.data.messages.map((m) => ({
+          id: m.id,
+          role: m.role,
+          content:
+            m.hidden_reason !== null
+              ? "This response is hidden because a cited source was removed."
+              : m.content,
+          outcome: m.outcome ?? undefined,
+          status: m.status,
+          runId: m.run_id ?? undefined,
+          citations: [],
+          tables: [],
+          charts: [],
+          warnings: m.hidden_reason
+            ? [{ code: "SOURCE_DELETED", message: "Underlying source was removed." }]
+            : [],
+          createdAt: m.created_at,
+        }))
+      : [];
+
+  const messages = localMessages ?? serverMessages;
+  const serverMessagesRef = useRef<ChatMessage[]>(serverMessages);
+  useEffect(() => {
+    serverMessagesRef.current = serverMessages;
+  });
+
+  const setMessages = useCallback(
+    (updater: (prev: ChatMessage[]) => ChatMessage[]) => {
+      setLocalMessages((prev) => updater(prev ?? serverMessagesRef.current));
+    },
+    []
+  );
+
   const [isStreaming, setIsStreaming] = useState(false);
+  const [preparingSourceLabel, setPreparingSourceLabel] = useState<string | null>(null);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [activeCitation, setActiveCitation] = useState<CitationRef | null>(null);
-  const [hydratedFromServer, setHydratedFromServer] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const activeRunIdRef = useRef<string | null>(null);
+  const activeSourceIdsRef = useRef<string[]>(initialSourceIds);
   const autoDispatchedRef = useRef(false);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const scrollToBottomIfNear = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom < 200) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    }
+  }, []);
 
   useEffect(() => {
-    if (!isLiveThread || hydratedFromServer || !detailQuery.data) return;
-    const loaded: ChatMessage[] = detailQuery.data.messages.map((m) => ({
-      id: m.id,
-      role: m.role,
-      content:
-        m.hidden_reason !== null
-          ? "This response is hidden because a cited source was removed."
-          : m.content,
-      outcome: m.outcome ?? undefined,
-      status: m.status,
-      runId: m.run_id ?? undefined,
-      citations: [],
-      tables: [],
-      charts: [],
-      warnings: m.hidden_reason
-        ? [{ code: "SOURCE_DELETED", message: "Underlying source was deleted." }]
-        : [],
-      createdAt: m.created_at,
-    }));
-    setMessages(loaded);
-    setHydratedFromServer(true);
-  }, [isLiveThread, hydratedFromServer, detailQuery.data]);
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const applyStreamEvent = useCallback(
     (assistantId: string, event: StreamEvent) => {
@@ -194,6 +237,7 @@ function ChatPageInner({
             m.id === assistantId ? { ...m, content: `${m.content}${event.text}` } : m
           )
         );
+        scrollToBottomIfNear();
         return;
       }
 
@@ -203,7 +247,10 @@ function ChatPageInner({
             m.id === assistantId
               ? {
                   ...m,
-                  warnings: [...m.warnings, { code: event.code, message: event.message }],
+                  warnings: [
+                    ...m.warnings,
+                    { code: event.code, message: friendlyErrorMessage(event.code) },
+                  ],
                 }
               : m
           )
@@ -256,9 +303,7 @@ function ChatPageInner({
                     ...m.warnings,
                     {
                       code: event.code,
-                      message: event.retryable
-                        ? "Run failed with a retryable error."
-                        : "Run stopped before completion.",
+                      message: friendlyErrorMessage(event.code),
                     },
                   ],
                 }
@@ -277,7 +322,7 @@ function ChatPageInner({
                   status: "cancelled",
                   warnings: [
                     ...m.warnings,
-                    { code: "CANCELLED", message: `Run cancelled (${event.reason}).` },
+                    { code: "CANCELLED", message: "Response stopped." },
                   ],
                 }
               : m
@@ -285,7 +330,7 @@ function ChatPageInner({
         );
       }
     },
-    [setProcessingPhase]
+    [scrollToBottomIfNear, setMessages, setProcessingPhase]
   );
 
   const runLivePrompt = useCallback(
@@ -293,20 +338,10 @@ function ChatPageInner({
       promptText: string,
       sourceIds: string[],
       reqMode: ZeoMode,
-      reqModel: ModelAlias
+      reqModel: ModelAlias,
+      options?: { replaceAssistantId?: string }
     ) => {
       const assistantId = `a_stream_${Date.now()}`;
-      const userMsg: ChatMessage = {
-        id: `u_${Date.now()}`,
-        role: "user",
-        content: promptText,
-        status: "complete",
-        citations: [],
-        tables: [],
-        charts: [],
-        warnings: [],
-        createdAt: new Date().toISOString(),
-      };
       const assistantPlaceholder: ChatMessage = {
         id: assistantId,
         role: "assistant",
@@ -319,7 +354,30 @@ function ChatPageInner({
         createdAt: new Date().toISOString(),
       };
 
-      setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
+      if (options?.replaceAssistantId) {
+        const targetId = options.replaceAssistantId;
+        setMessages((prev) =>
+          prev.map((m) => (m.id === targetId ? assistantPlaceholder : m))
+        );
+      } else {
+        const userMsg: ChatMessage = {
+          id: `u_${Date.now()}`,
+          role: "user",
+          content: promptText,
+          status: "complete",
+          citations: [],
+          tables: [],
+          charts: [],
+          warnings: [],
+          createdAt: new Date().toISOString(),
+        };
+        setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
+        window.requestAnimationFrame(() => {
+          const el = scrollRef.current;
+          if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+        });
+      }
+
       setIsStreaming(true);
       setProcessingPhase("perception");
 
@@ -333,6 +391,39 @@ function ChatPageInner({
           : ["text", "citations"];
 
       try {
+        if (sourceIds.length > 0) {
+          setPreparingSourceLabel("Preparing file…");
+          const readiness = await waitForDocumentsReady(sourceIds, {
+            signal: controller.signal,
+            onStage: (_stage, displayName) => {
+              setPreparingSourceLabel(
+                displayName ? `Preparing ${displayName}…` : "Preparing file…"
+              );
+            },
+          });
+          setPreparingSourceLabel(null);
+          if (!readiness.ok) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      status: "interrupted",
+                      warnings: [
+                        ...m.warnings,
+                        {
+                          code: readiness.code,
+                          message: readiness.message,
+                        },
+                      ],
+                    }
+                  : m
+              )
+            );
+            return;
+          }
+        }
+
         const result = await streamLiveChat(
           {
             conversation_id: id,
@@ -354,23 +445,8 @@ function ChatPageInner({
               }
               applyStreamEvent(assistantId, event);
             },
-            onGap: (expected, received) => {
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === assistantId
-                    ? {
-                        ...m,
-                        warnings: [
-                          ...m.warnings,
-                          {
-                            code: "STREAM_GAP",
-                            message: `Missed SSE sequence ${expected}..${received - 1}; recovering state if needed.`,
-                          },
-                        ],
-                      }
-                    : m
-                )
-              );
+            onGap: () => {
+              // Quietly reconcile terminal state once stream closes.
             },
           },
           { signal: controller.signal }
@@ -399,7 +475,6 @@ function ChatPageInner({
             )
           );
         } else if (!sawTerminal && activeRunIdRef.current) {
-          // Disconnect recovery: inspect authoritative SQLite run state.
           const recovered = await getRun(activeRunIdRef.current);
           setMessages((prev) =>
             prev.map((m) =>
@@ -413,16 +488,15 @@ function ChatPageInner({
                         : recovered.state === "cancelled"
                           ? "cancelled"
                           : "interrupted",
-                    warnings:
-                      recovered.failure_code
-                        ? [
-                            ...m.warnings,
-                            {
-                              code: recovered.failure_code,
-                              message: "Recovered run status after stream closed.",
-                            },
-                          ]
-                        : m.warnings,
+                    warnings: recovered.failure_code
+                      ? [
+                          ...m.warnings,
+                          {
+                            code: recovered.failure_code,
+                            message: friendlyErrorMessage(recovered.failure_code),
+                          },
+                        ]
+                      : m.warnings,
                   }
                 : m
             )
@@ -440,14 +514,14 @@ function ChatPageInner({
               ? {
                   ...m,
                   status: "interrupted",
-                  content: m.content || "Unable to complete this run.",
+                  content: m.content || "",
                   warnings: [
                     ...m.warnings,
                     {
                       code: apiErr?.code ?? "STREAM_ERROR",
                       message:
                         apiErr?.message ??
-                        (err instanceof Error ? err.message : "Streaming error."),
+                        "The assistant is temporarily unavailable. Please try again in a moment.",
                     },
                   ],
                 }
@@ -455,29 +529,31 @@ function ChatPageInner({
           )
         );
       } finally {
+        setPreparingSourceLabel(null);
         setIsStreaming(false);
         setActiveRunId(null);
         activeRunIdRef.current = null;
         abortRef.current = null;
       }
     },
-    [id, allowFallback, applyStreamEvent, queryClient, setProcessingPhase]
+    [id, allowFallback, applyStreamEvent, queryClient, setMessages, setProcessingPhase]
   );
 
-  // Trigger initial `?q=` prompt once when opening a freshly created live conversation.
   useEffect(() => {
     if (!isLiveThread || !initialQuery || autoDispatchedRef.current) return;
     if (detailQuery.isLoading) return;
     if (detailQuery.data && detailQuery.data.messages.length > 0) return;
 
     autoDispatchedRef.current = true;
-    setHydratedFromServer(true);
-    void runLivePrompt(
-      initialQuery,
-      initialSourceIds,
-      initialMode ?? mode,
-      initialModel ?? model
-    );
+    const timer = window.setTimeout(() => {
+      void runLivePrompt(
+        initialQuery,
+        initialSourceIds,
+        initialMode ?? mode,
+        initialModel ?? model
+      );
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [
     isLiveThread,
     initialQuery,
@@ -500,6 +576,69 @@ function ChatPageInner({
     setIsStreaming(false);
   };
 
+  const handleCopyResponse = async (msg: ChatMessage) => {
+    if (!msg.content.trim()) return;
+    try {
+      await navigator.clipboard.writeText(msg.content);
+      setCopiedId(msg.id);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => setCopiedId(null), 1800);
+    } catch {
+      // Clipboard API unavailable in restricted contexts.
+    }
+  };
+
+  const handleRetryResponse = async (assistantIndex: number, assistantMsg: ChatMessage) => {
+    if (isStreaming) return;
+    let promptText = "";
+    for (let i = assistantIndex - 1; i >= 0; i -= 1) {
+      const candidate = messages[i];
+      if (candidate?.role === "user" && candidate.content.trim()) {
+        promptText = candidate.content.trim();
+        break;
+      }
+    }
+    if (!promptText) return;
+
+    if (isLiveThread) {
+      await runLivePrompt(promptText, activeSourceIdsRef.current, mode, model, {
+        replaceAssistantId: assistantMsg.id,
+      });
+      return;
+    }
+
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === assistantMsg.id
+          ? {
+              ...m,
+              content: "",
+              status: "provisional",
+              warnings: [],
+            }
+          : m
+      )
+    );
+    setIsStreaming(true);
+    window.setTimeout(() => {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === assistantMsg.id
+            ? {
+                ...m,
+                outcome: "clarification",
+                status: "interrupted",
+                content: "The assistant is temporarily unavailable. Please try again in a moment.",
+              }
+            : m
+        )
+      );
+      setIsStreaming(false);
+    }, 350);
+  };
+
   const handleSend = async ({ prompt, attachments }: { prompt: string; attachments: string[] }) => {
     const text = prompt.trim() || `Inspect ${attachments.join(", ")}`;
     const pendingAttachments = useWorkspaceStore.getState().attachments;
@@ -507,23 +646,61 @@ function ChatPageInner({
     clearAttachments();
 
     if (isLiveThread) {
-      const uploadedIds: string[] = [...initialSourceIds];
-      for (const att of pendingAttachments) {
-        if (att.file) {
-          const uploaded = await uploadDoc.mutateAsync(att.file);
-          if (!uploadedIds.includes(uploaded.document_id)) {
-            uploadedIds.push(uploaded.document_id);
+      const uploadedIds: string[] = [...activeSourceIdsRef.current];
+      try {
+        for (const att of pendingAttachments) {
+          if (att.file) {
+            const uploaded = await uploadDoc.mutateAsync(att.file);
+            if (!uploadedIds.includes(uploaded.document_id)) {
+              uploadedIds.push(uploaded.document_id);
+            }
+          } else if (att.id && !att.id.startsWith("att_") && !uploadedIds.includes(att.id)) {
+            uploadedIds.push(att.id);
           }
-        } else if (att.id && !att.id.startsWith("att_") && !uploadedIds.includes(att.id)) {
-          uploadedIds.push(att.id);
         }
+      } catch (err) {
+        const apiErr = err instanceof ApiError ? err : null;
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: generateIdempotencyKey("u"),
+            role: "user",
+            content: text,
+            status: "complete",
+            citations: [],
+            tables: [],
+            charts: [],
+            warnings: [],
+            createdAt: new Date().toISOString(),
+          },
+          {
+            id: generateIdempotencyKey("a_err"),
+            role: "assistant",
+            content: "",
+            status: "interrupted",
+            citations: [],
+            tables: [],
+            charts: [],
+            warnings: [
+              {
+                code: apiErr?.code ?? "UPLOAD_ERROR",
+                message:
+                  apiErr?.message ??
+                  "This file couldn't be uploaded. Please try again.",
+              },
+            ],
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+        return;
       }
+      activeSourceIdsRef.current = uploadedIds;
       await runLivePrompt(text, uploadedIds, mode, model);
       return;
     }
 
     const userMsg: ChatMessage = {
-      id: `u_${Date.now()}`,
+      id: generateIdempotencyKey("u"),
       role: "user",
       content: text,
       status: "complete",
@@ -540,26 +717,20 @@ function ChatPageInner({
       setMessages((prev) => [
         ...prev,
         {
-          id: `a_${Date.now()}`,
+          id: generateIdempotencyKey("a"),
           role: "assistant",
-          outcome: "abstention",
-          status: "complete",
-          content:
-            "Backend `/api/v1/chat` is not connected in this preview session. To inspect verified grounded fixtures offline, open **Quarterly revenue** (`Sales.xlsx`) or **Research notes** (`Policy.pdf`) from the sidebar.",
+          outcome: "clarification",
+          status: "interrupted",
+          content: "The assistant is temporarily unavailable. Please try again in a moment.",
           citations: [],
           tables: [],
           charts: [],
-          warnings: [
-            {
-              code: "DEPENDENCY_UNAVAILABLE",
-              message: "No live authenticated session attached.",
-            },
-          ],
+          warnings: [],
           createdAt: new Date().toISOString(),
         },
       ]);
       setIsStreaming(false);
-    }, 800);
+    }, 400);
   };
 
   const handleOpenCitation = async (msg: ChatMessage, cite: CitationRef) => {
@@ -578,20 +749,28 @@ function ChatPageInner({
     }
   };
 
+  const conversationTitle =
+    detailQuery.data?.title?.trim() ||
+    (isFixtureThread && id === "quarterly-revenue"
+      ? "Quarterly revenue"
+      : isFixtureThread && id === "research-notes"
+        ? "Research notes"
+        : "");
+
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-[var(--titanium)]">
       <FocusSidebar />
 
       <div className="flex min-w-0 flex-1 overflow-hidden">
-        <main className="flex min-w-0 flex-1 flex-col">
-          {/* Header */}
-          <header className="flex h-[76px] shrink-0 items-center justify-between border-b border-[var(--alloy)]/70 px-6 lg:pl-[36px] lg:pr-[40px]">
-            <div className="flex items-center gap-3">
+        <main className="relative flex min-w-0 flex-1 flex-col">
+          {/* Quiet minimal header */}
+          <header className="flex h-[58px] shrink-0 items-center justify-between border-b border-[var(--alloy)]/45 px-5 lg:px-8">
+            <div className="flex min-w-0 items-center gap-3">
               <button
                 type="button"
                 onClick={() => setMobileSidebarOpen(true)}
                 aria-label="Open navigation menu"
-                className="inline-flex size-8 items-center justify-center rounded-md text-[var(--graphite)] hover:bg-[var(--porcelain)] lg:hidden"
+                className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-[var(--graphite)] hover:bg-[var(--porcelain)] lg:hidden"
               >
                 <Menu className="size-4" />
               </button>
@@ -600,136 +779,182 @@ function ChatPageInner({
                   type="button"
                   onClick={toggleSidebar}
                   aria-label="Expand sidebar"
-                  className="hidden size-8 items-center justify-center rounded-md text-[var(--graphite)] hover:bg-[var(--porcelain)] lg:inline-flex"
+                  className="hidden size-8 shrink-0 items-center justify-center rounded-md text-[var(--graphite)] hover:bg-[var(--porcelain)] lg:inline-flex"
                 >
                   <PanelLeftOpen className="size-4" />
                 </button>
               )}
+              {conversationTitle && (
+                <h1 className="truncate font-sans text-[14px] font-medium tracking-[-0.015em] text-[var(--graphite)]/85">
+                  {conversationTitle}
+                </h1>
+              )}
             </div>
-            <p className="mono-label truncate">
-              {isLiveThread ? "PRIVATE SESSION · LIVE" : "PRIVATE SESSION"}
-            </p>
           </header>
 
-          {/* Messages */}
-          <div className="scrollable-region flex-1 px-4 py-8 sm:px-8">
-            <div className="mx-auto flex w-full max-w-[768px] flex-col gap-8">
-              {messages.map((msg) => (
-                <article
-                  key={msg.id}
-                  className={msg.role === "user" ? "flex justify-end" : "flex flex-col"}
-                >
-                  {msg.role === "user" ? (
-                    <div className="max-w-[85%] rounded-[18px] bg-[var(--porcelain)] px-5 py-3.5 text-[16px] leading-[1.5] text-[var(--graphite)]">
-                      {msg.content}
-                    </div>
-                  ) : (
-                    <div className="rounded-[18px] bg-[var(--porcelain)] p-6">
-                      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                        <span className="mono-label text-[11px] uppercase">
-                          {msg.status === "provisional"
-                            ? "Draft · streaming"
-                            : msg.outcome === "abstention"
-                              ? "Insufficient evidence"
-                              : msg.outcome === "partial"
-                                ? "Partial · check citations"
-                                : msg.status === "cancelled"
-                                  ? "Cancelled"
-                                  : msg.status === "interrupted"
-                                    ? "Interrupted"
-                                    : "ZEO response"}
-                          {msg.runId ? ` · ${msg.runId}` : ""}
-                        </span>
-                        {msg.metrics && (
-                          <span className="mono-label text-[11px] tabular-nums">
-                            {msg.metrics.retrieval_ms !== null &&
-                            msg.metrics.retrieval_ms !== undefined
-                              ? `ret ${msg.metrics.retrieval_ms}ms`
-                              : ""}
-                            {msg.metrics.ttft_ms !== null && msg.metrics.ttft_ms !== undefined
-                              ? ` · ttft ${msg.metrics.ttft_ms}ms`
-                              : ""}
-                            {msg.metrics.output_tokens !== null &&
-                            msg.metrics.output_tokens !== undefined
-                              ? ` · ${msg.metrics.output_tokens} tok`
-                              : ""}
-                          </span>
+          {/* Calm editorial message feed */}
+          <div
+            ref={scrollRef}
+            className="scrollable-region flex-1 px-4 pb-8 pt-8 sm:px-8 sm:pt-10"
+          >
+            <div className="mx-auto flex w-full max-w-[740px] flex-col gap-9">
+              {messages.map((msg, msgIndex) => {
+                const statusNote = statusNoteForMessage(msg);
+                const hasPrecedingUser =
+                  msg.role === "assistant" &&
+                  messages.slice(0, msgIndex).some((m) => m.role === "user");
+                const isCopied = copiedId === msg.id;
+
+                return (
+                  <motion.article
+                    key={msg.id}
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.22, ease: KINETIC_EASE }}
+                    className={
+                      msg.role === "user"
+                        ? "flex justify-end"
+                        : "group/msg flex flex-col items-start"
+                    }
+                  >
+                    {msg.role === "user" ? (
+                      <div className="max-w-[78%] rounded-[20px] bg-[var(--porcelain)] px-5 py-3 text-[15.5px] leading-[1.48] tracking-[-0.01em] text-[var(--graphite)] shadow-[0_1px_2px_rgba(28,34,36,0.03)]">
+                        {msg.content}
+                      </div>
+                    ) : (
+                      <div className="w-full min-w-0">
+                        {statusNote && (
+                          <p className="mb-2 text-[12px] font-medium tracking-[0.01em] text-[var(--slate)]">
+                            {statusNote}
+                          </p>
+                        )}
+
+                        {msg.content ? (
+                          <MarkdownRenderer
+                            content={msg.content}
+                            citations={msg.citations}
+                            onSelectCitation={(c) => void handleOpenCitation(msg, c)}
+                          />
+                        ) : msg.status === "provisional" ? (
+                          <div className="py-1">
+                            <ProcessingIndicator autoCycle />
+                            {preparingSourceLabel && (
+                              <p className="mt-1.5 text-[12px] text-[var(--slate)]">
+                                {preparingSourceLabel}
+                              </p>
+                            )}
+                          </div>
+                        ) : null}
+
+                        {msg.charts.map((chartItem) => {
+                          const matchingTable = msg.tables.find(
+                            (t) => t.result_id === chartItem.result_id
+                          );
+                          if (!matchingTable) return null;
+                          return (
+                            <div
+                              key={chartItem.result_id}
+                              className="mt-5 rounded-[16px] bg-[var(--porcelain)] p-4 shadow-[0_1px_2px_rgba(28,34,36,0.03)] ring-1 ring-[var(--alloy)]/40"
+                            >
+                              <KineticChart spec={chartItem.spec} table={matchingTable} />
+                            </div>
+                          );
+                        })}
+
+                        {msg.mermaid && (
+                          <div className="mt-5 rounded-[16px] bg-[var(--porcelain)] p-4 shadow-[0_1px_2px_rgba(28,34,36,0.03)] ring-1 ring-[var(--alloy)]/40">
+                            <MermaidDiagram
+                              definition={msg.mermaid}
+                              caption="Analytics execution pipeline"
+                            />
+                          </div>
+                        )}
+
+                        {msg.warnings.length > 0 && (
+                          <div className="mt-3 grid gap-1">
+                            {msg.warnings.map((w, idx) => (
+                              <p
+                                key={idx}
+                                className="text-[13px] leading-[1.5] text-[var(--slate)]"
+                              >
+                                {w.message}
+                              </p>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Quiet action bar: Copy, Retry, and inline Sources */}
+                        {msg.status !== "provisional" && (
+                          <div className="mt-3.5 flex flex-wrap items-center gap-1">
+                            {msg.content.trim().length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyResponse(msg)}
+                                aria-label={isCopied ? "Response copied" : "Copy response"}
+                                title={isCopied ? "Copied" : "Copy"}
+                                className="inline-flex h-[28px] items-center gap-1.5 rounded-[7px] px-2 text-[12px] font-medium text-[var(--slate)] transition-colors duration-150 hover:bg-[var(--porcelain)] hover:text-[var(--graphite)]"
+                              >
+                                {isCopied ? (
+                                  <Check className="size-3.5" aria-hidden="true" />
+                                ) : (
+                                  <Copy className="size-3.5" aria-hidden="true" />
+                                )}
+                                <span>{isCopied ? "Copied" : "Copy"}</span>
+                              </button>
+                            )}
+
+                            {hasPrecedingUser && !isStreaming && (
+                              <button
+                                type="button"
+                                onClick={() => void handleRetryResponse(msgIndex, msg)}
+                                aria-label="Retry response"
+                                title="Retry"
+                                className="inline-flex h-[28px] items-center gap-1.5 rounded-[7px] px-2 text-[12px] font-medium text-[var(--slate)] transition-colors duration-150 hover:bg-[var(--porcelain)] hover:text-[var(--graphite)]"
+                              >
+                                <RotateCcw className="size-3.5" aria-hidden="true" />
+                                <span>Retry</span>
+                              </button>
+                            )}
+
+                            {msg.citations.length > 0 && (
+                              <div className="ml-1 flex flex-wrap items-center gap-1.5">
+                                {msg.citations.map((c) => (
+                                  <button
+                                    key={c.ref}
+                                    type="button"
+                                    onClick={() => void handleOpenCitation(msg, c)}
+                                    className="inline-flex h-[26px] items-center gap-1.5 rounded-full bg-[var(--porcelain)] px-2.5 font-mono text-[11px] text-[var(--graphite)] ring-1 ring-[var(--alloy)]/55 transition-colors duration-150 hover:bg-[var(--graphite)] hover:text-[var(--porcelain)] hover:ring-[var(--graphite)]"
+                                  >
+                                    <span className="font-medium">{c.ref}</span>
+                                    <span className="opacity-70">{c.label}</span>
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
                         )}
                       </div>
+                    )}
+                  </motion.article>
+                );
+              })}
 
-                      {msg.content ? (
-                        <MarkdownRenderer
-                          content={msg.content}
-                          citations={msg.citations}
-                          onSelectCitation={(c) => void handleOpenCitation(msg, c)}
-                        />
-                      ) : msg.status === "provisional" ? (
-                        <p className="text-[14px] text-[var(--slate)]">Waiting for first token…</p>
-                      ) : null}
-
-                      {msg.charts.map((chartItem) => {
-                        const matchingTable = msg.tables.find(
-                          (t) => t.result_id === chartItem.result_id
-                        );
-                        if (!matchingTable) return null;
-                        return (
-                          <KineticChart
-                            key={chartItem.result_id}
-                            spec={chartItem.spec}
-                            table={matchingTable}
-                          />
-                        );
-                      })}
-
-                      {msg.mermaid && (
-                        <MermaidDiagram
-                          definition={msg.mermaid}
-                          caption="Analytics execution pipeline"
-                        />
-                      )}
-
-                      {msg.citations.length > 0 && (
-                        <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-[var(--alloy)]/70 pt-4">
-                          <span className="mono-label mr-1 text-[11px] uppercase">Sources</span>
-                          {msg.citations.map((c) => (
-                            <button
-                              key={c.ref}
-                              type="button"
-                              onClick={() => void handleOpenCitation(msg, c)}
-                              className="inline-flex items-center gap-1.5 rounded-[8px] bg-[var(--titanium)] px-2.5 py-1 font-mono text-[12px] text-[var(--graphite)] transition-colors hover:bg-[var(--vermilion)]"
-                            >
-                              <span className="font-medium">{c.ref}</span>
-                              <span className="text-[var(--slate)]">{c.label}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-
-                      {msg.warnings.length > 0 && (
-                        <div className="mt-4 grid gap-1.5 border-t border-[var(--alloy)]/70 pt-3">
-                          {msg.warnings.map((w, idx) => (
-                            <p key={idx} className="font-mono text-[12px] text-[var(--slate)]">
-                              [{w.code}] {w.message}
-                            </p>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </article>
-              ))}
-
-              {isStreaming && (
-                <div className="flex justify-start pl-2">
-                  <ProcessingIndicator autoCycle showPauseControl />
-                </div>
-              )}
+              {isStreaming &&
+                messages[messages.length - 1]?.role !== "assistant" && (
+                  <div className="flex justify-start">
+                    <ProcessingIndicator autoCycle />
+                  </div>
+                )}
             </div>
           </div>
 
-          {/* Persistent composer */}
-          <footer className="shrink-0 px-4 pb-5 pt-2 sm:px-8">
-            <div className="mx-auto flex w-full max-w-[768px] justify-center">
+          {/* Persistent composer with translucent top fade */}
+          <footer className="relative shrink-0 px-4 pb-5 pt-2 sm:px-8">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 -top-8 h-8 bg-gradient-to-t from-[var(--titanium)] to-transparent"
+            />
+            <div className="mx-auto flex w-full max-w-[740px] justify-center">
               <KineticComposer
                 forcedState={isStreaming ? "processing" : undefined}
                 onSend={(payload) => void handleSend(payload)}
@@ -748,7 +973,6 @@ function ChatPageInner({
 function ChatPageContent({ id }: { id: string }) {
   const searchParams = useSearchParams();
   const initialQuery = searchParams.get("q");
-  const initialSource = searchParams.get("src");
   const rawSrcIds = searchParams.get("srcIds");
   const initialSourceIds = rawSrcIds ? rawSrcIds.split(",").filter(Boolean) : [];
   const rawMode = searchParams.get("mode");
@@ -769,10 +993,9 @@ function ChatPageContent({ id }: { id: string }) {
 
   return (
     <ChatPageInner
-      key={`${id}:${initialQuery ?? ""}:${initialSource ?? ""}:${rawSrcIds ?? ""}`}
+      key={`${id}:${initialQuery ?? ""}:${rawSrcIds ?? ""}`}
       id={id}
       initialQuery={initialQuery}
-      initialSource={initialSource}
       initialSourceIds={initialSourceIds}
       initialMode={initialMode}
       initialModel={initialModel}

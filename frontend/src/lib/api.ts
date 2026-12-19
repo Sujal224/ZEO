@@ -100,6 +100,23 @@ export const DocumentsListResponseSchema = z.object({
 });
 export type DocumentsListResponse = z.infer<typeof DocumentsListResponseSchema>;
 
+export const DocumentStatusViewSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["pdf", "docx", "txt", "csv", "xlsx"]),
+  display_name: z.string(),
+  visibility: z.string(),
+  active_revision: z.number().int().nullable(),
+  latest_revision_id: z.string().nullable(),
+  latest_revision_number: z.number().int().nullable(),
+  stage: z.string().nullable(),
+  page_or_row_count: z.number().int().nullable(),
+  vector_count: z.number().int().nullable(),
+  qdrant_collection: z.string().nullable(),
+  error_code: z.string().nullable(),
+  updated_at: z.string(),
+});
+export type DocumentStatusView = z.infer<typeof DocumentStatusViewSchema>;
+
 export const UploadDocumentResponseSchema = z.object({
   document_id: z.string(),
   revision_id: z.string(),
@@ -282,27 +299,94 @@ export interface ChatDispatchInput {
   output: OutputType[];
 }
 
+export function friendlyErrorMessage(code: string, status?: number): string {
+  switch (code) {
+    case "AUTH_REQUIRED":
+    case "UNAUTHORIZED":
+      return "Your session needs to be refreshed. Please sign in to continue.";
+    case "CSRF_FAILED":
+      return "Your session needs a quick refresh. Please reload the page and try again.";
+    case "SOURCE_NOT_READY":
+      return "This source is still being prepared. Please try again in a moment.";
+    case "NOT_FOUND":
+      return "That item could not be found.";
+    case "PAYLOAD_TOO_LARGE":
+    case "FILE_TOO_LARGE":
+      return "This file exceeds the 25 MB upload limit.";
+    case "UNSUPPORTED_FORMAT":
+      return "Unsupported file type. Upload a PDF, DOCX, TXT, CSV, or XLSX file.";
+    case "NEEDS_OCR":
+      return "This PDF doesn't contain readable text (it may be scanned or image-only), so it can't be searched yet.";
+    case "NO_CHUNKS_EXTRACTED":
+      return "No searchable text could be extracted from this file.";
+    case "MALFORMED_DOCUMENT":
+      return "This file couldn't be read. It may be corrupted or password-protected.";
+    case "LIMIT_EXCEEDED":
+      return "This file exceeds the supported size or page limit.";
+    case "BLOB_NOT_FOUND":
+      return "The uploaded file is no longer available. Please upload it again.";
+    case "EMBEDDER_UNAVAILABLE":
+    case "QDRANT_UNAVAILABLE":
+      return "File indexing is temporarily unavailable. Please try again in a moment.";
+    case "PARSER_PANIC":
+      return "This file couldn't be processed. Please try a different copy.";
+    case "STALE_REVISION":
+      return "This file was updated. Please try again.";
+    case "INGESTION_TIMEOUT":
+      return "This file is still being prepared. Please check Files in a moment.";
+    case "INVALID_CITATION":
+      return "This response could not be matched to your sources and was stopped.";
+    case "NO_EVIDENCE":
+      return "The selected sources do not contain enough information to answer that.";
+    case "UNCITED_CLAIM":
+      return "Part of this response did not reference a specific source.";
+    case "CONTEXT_TRUNCATED":
+      return "Some lower-ranked passages were omitted to fit the response limit.";
+    case "DEADLINE_EXCEEDED":
+      return "The request took too long to finish. Please try again.";
+    case "OUTPUT_TRUNCATED":
+      return "The response stopped before finishing. Try asking a more specific question.";
+    case "RATE_LIMITED":
+      return "Too many requests right now. Please wait a moment and try again.";
+    case "INVALID_REQUEST":
+      return "That request could not be processed. Please check your input and try again.";
+    case "DEPENDENCY_UNAVAILABLE":
+    case "BACKEND_OFFLINE":
+      return "The assistant is temporarily unavailable. Please try again in a moment.";
+    case "CANCELLED_BY_USER":
+    case "CANCELLED":
+    case "CLIENT_DISCONNECTED":
+      return "Response stopped.";
+    default:
+      if (status !== undefined && status >= 500) {
+        return "The assistant is temporarily unavailable. Please try again in a moment.";
+      }
+      return "Something went wrong. Please try again.";
+  }
+}
+
 async function parseErrorResponse(response: Response): Promise<ApiError> {
-  const fallback = `Request failed (HTTP ${response.status})`;
   try {
     const raw = (await response.json()) as unknown;
     const parsed = BackendErrorEnvelopeSchema.safeParse(raw);
     if (parsed.success) {
+      const code = parsed.data.error.code;
       return new ApiError({
         status: response.status,
-        code: parsed.data.error.code,
-        message: parsed.data.error.message ?? parsed.data.error.code,
+        code,
+        message: friendlyErrorMessage(code, response.status),
         retryable: parsed.data.error.retryable,
         requestId: parsed.data.error.request_id,
       });
     }
   } catch {
-    // Response may be empty or non-JSON (e.g. proxy 502 when backend is stopped).
+    // Response may be empty or non-JSON.
   }
+  const code = response.status === 401 ? "UNAUTHORIZED" : "DEPENDENCY_UNAVAILABLE";
   return new ApiError({
     status: response.status,
-    code: response.status === 401 ? "UNAUTHORIZED" : "DEPENDENCY_UNAVAILABLE",
-    message: fallback,
+    code,
+    message: friendlyErrorMessage(code, response.status),
     retryable: response.status >= 500,
   });
 }
@@ -432,11 +516,127 @@ export async function getDocumentSchema(
   });
 }
 
-export async function reindexDocument(documentId: string): Promise<void> {
+export async function getDocumentStatus(
+  documentId: string,
+  signal?: AbortSignal
+): Promise<DocumentStatusView> {
+  return apiFetch(`/api/v1/documents/${encodeURIComponent(documentId)}/status`, {
+    schema: DocumentStatusViewSchema,
+    signal,
+  });
+}
+
+export type WaitForDocumentsResult =
+  | { ok: true }
+  | {
+      ok: false;
+      documentId?: string;
+      displayName?: string;
+      code: string;
+      message: string;
+    };
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Polls `/api/v1/documents/{id}/status` until every source has an active ready revision,
+ * fails fast on `needs_input` / `failed`, and stops immediately if aborted.
+ */
+export async function waitForDocumentsReady(
+  sourceIds: string[],
+  options: {
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    pollIntervalMs?: number;
+    onStage?: (stage: string, displayName: string) => void;
+    statusFetcher?: (id: string, signal?: AbortSignal) => Promise<DocumentStatusView>;
+  } = {}
+): Promise<WaitForDocumentsResult> {
+  const uniqueIds = Array.from(new Set(sourceIds.map((id) => id.trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) {
+    return { ok: true };
+  }
+
+  const timeoutMs = options.timeoutMs ?? 60_000;
+  const pollIntervalMs = options.pollIntervalMs ?? 500;
+  const fetchStatus = options.statusFetcher ?? getDocumentStatus;
+  const deadline = Date.now() + timeoutMs;
+  const pending = new Set<string>(uniqueIds);
+
+  while (pending.size > 0) {
+    const idsToCheck = Array.from(pending);
+    const statuses = await Promise.all(
+      idsToCheck.map((docId) => fetchStatus(docId, options.signal))
+    );
+
+    for (const status of statuses) {
+      const stage = status.stage ?? "";
+      if (status.active_revision !== null && (stage === "ready" || stage === "")) {
+        pending.delete(status.id);
+        continue;
+      }
+      if (status.active_revision !== null && (stage === "needs_input" || stage === "failed")) {
+        // An older healthy revision is still active and queryable.
+        pending.delete(status.id);
+        continue;
+      }
+      if (stage === "needs_input" || stage === "failed") {
+        const code =
+          status.error_code ?? (stage === "needs_input" ? "NEEDS_OCR" : "MALFORMED_DOCUMENT");
+        return {
+          ok: false,
+          documentId: status.id,
+          displayName: status.display_name,
+          code,
+          message: friendlyErrorMessage(code),
+        };
+      }
+      options.onStage?.(stage || "queued", status.display_name);
+    }
+
+    if (pending.size === 0) {
+      return { ok: true };
+    }
+    if (Date.now() >= deadline) {
+      return {
+        ok: false,
+        code: "INGESTION_TIMEOUT",
+        message: friendlyErrorMessage("INGESTION_TIMEOUT"),
+      };
+    }
+    await sleepWithAbort(pollIntervalMs, options.signal);
+  }
+
+  return { ok: true };
+}
+
+export async function reindexDocument(
+  documentId: string,
+  idempotencyKey = generateIdempotencyKey("reindex")
+): Promise<void> {
   await apiFetch(`/api/v1/documents/${encodeURIComponent(documentId)}/reindex`, {
     method: "POST",
     csrf: true,
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      "Idempotency-Key": idempotencyKey,
+    },
     body: JSON.stringify({}),
   });
 }

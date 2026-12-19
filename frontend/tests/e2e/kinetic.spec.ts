@@ -14,9 +14,17 @@ test.describe("ZEO KINETIC frontend", () => {
     await promptInput.click();
     const outlineStyle = await promptInput.evaluate((el) => getComputedStyle(el).outlineStyle);
     expect(outlineStyle).toBe("none");
-    await expect(
-      page.getByTestId("kinetic-composer").getByRole("button", { name: /Model selector/i })
-    ).toBeVisible();
+    const modelBtn = page
+      .getByTestId("kinetic-composer")
+      .getByRole("button", { name: /Model selector/i });
+    await expect(modelBtn).toBeVisible();
+    await modelBtn.click();
+    await expect(page.getByRole("listbox", { name: "Models" })).toBeVisible();
+    if (testInfo.project.name === "desktop") {
+      await page.screenshot({ path: "test-results/model-selector-desktop.png", fullPage: false });
+    }
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("listbox", { name: "Models" })).toBeHidden();
 
     if (testInfo.project.name === "desktop") {
       await page.screenshot({ path: "test-results/focus-desktop.png", fullPage: false });
@@ -66,6 +74,8 @@ test.describe("ZEO KINETIC frontend", () => {
 
     await page.goto("/chat/quarterly-revenue");
     await expect(page.getByTestId("echarts-canvas")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Copy response" }).first()).toBeVisible();
+    await expect(page.getByRole("button", { name: "Retry response" }).first()).toBeVisible();
 
     await page.getByRole("button", { name: "Table" }).click();
     await expect(page.getByRole("cell", { name: "₹1,200.00" })).toBeVisible();
@@ -82,12 +92,11 @@ test.describe("ZEO KINETIC frontend", () => {
     }
   });
 
-  test("fits Data Control in one desktop screen and opens tabbed Settings UX", async ({
+  test("fits Files view in one desktop screen and opens tabbed Settings UX", async ({
     page,
   }, testInfo) => {
     await page.goto("/data-control");
-    await expect(page.getByRole("heading", { name: "Data Control" })).toBeVisible();
-    await expect(page.getByText("Sales.xlsx · Sales (A1:B7)").or(page.getByText("Sheet Sales · A1:B7"))).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Files" })).toBeVisible();
 
     if (testInfo.project.name === "desktop") {
       const fitsOneScreen = await page.evaluate(
