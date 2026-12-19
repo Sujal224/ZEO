@@ -9,6 +9,7 @@
 pub mod auth_repo;
 pub mod conversations_repo;
 pub mod documents_repo;
+pub mod jobs_repo;
 pub mod runs_repo;
 
 use thiserror::Error;
@@ -24,6 +25,9 @@ pub enum RepoError {
 
     #[error("idempotency key conflict")]
     KeyConflict,
+
+    #[error("stale document revision")]
+    StaleRevision,
 
     #[error("invalid pagination cursor or input: {0}")]
     InvalidInput(&'static str),

@@ -3,11 +3,13 @@
 use axum::Json;
 use axum::extract::{Extension, Path, State};
 use axum::response::{IntoResponse, Response};
-use http::{HeaderMap, StatusCode};
+use http::header::{CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS};
+use http::{HeaderMap, HeaderValue, StatusCode};
 use serde::Serialize;
 use zeo_security::RequestId;
 
 use crate::auth::{authenticate_session, verify_csrf_and_origin};
+use crate::blob_store::BlobStoreError;
 use crate::error::AppError;
 use crate::repositories::runs_repo::{self, RunResultView, RunSourceView, RunView};
 use crate::repositories::{RepoError, auth_repo};
@@ -124,7 +126,7 @@ pub async fn get_run_result(
 }
 
 /// `GET /api/v1/assets/{id}` — authorizes ownership first (`404` across owners),
-/// then returns honest `503` until the private blob store lands (Phase 03.4).
+/// then reads safe image bytes from private `BlobStore`.
 pub async fn get_asset(
     State(state): State<AppState>,
     Extension(request_id): Extension<RequestId>,
@@ -136,11 +138,48 @@ pub async fn get_asset(
         return Err(AppError::DependencyUnavailable { request_id });
     };
 
-    let _asset = runs_repo::get_asset(db.pool(), session.owner_id, &asset_id)
+    let asset = runs_repo::get_asset(db.pool(), session.owner_id, &asset_id)
         .await
         .map_err(|err| map_repo_error(err, &request_id))?;
 
-    Err(AppError::DependencyUnavailable { request_id })
+    let safe_mime = match asset.asset_mime.as_str() {
+        "image/png" => "image/png",
+        "image/jpeg" => "image/jpeg",
+        "image/webp" => "image/webp",
+        _ => {
+            return Err(AppError::UnsupportedFormat { request_id });
+        }
+    };
+
+    let bytes = state
+        .blobs
+        .get_bytes(
+            &asset.blob_key,
+            Some(&asset.content_hash),
+            state.config.max_upload_bytes,
+        )
+        .await
+        .map_err(|err| match err {
+            BlobStoreError::NotFound => AppError::NotFound {
+                request_id: request_id.clone(),
+            },
+            BlobStoreError::Unavailable { .. } => AppError::DependencyUnavailable {
+                request_id: request_id.clone(),
+            },
+            _ => AppError::Internal {
+                request_id: request_id.clone(),
+                reason: err.to_string(),
+            },
+        })?;
+
+    let mut response = (StatusCode::OK, bytes).into_response();
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static(safe_mime));
+    response
+        .headers_mut()
+        .insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    Ok(response)
 }
 
 fn map_repo_error(err: RepoError, request_id: &RequestId) -> AppError {
@@ -152,6 +191,9 @@ fn map_repo_error(err: RepoError, request_id: &RequestId) -> AppError {
             request_id: request_id.clone(),
         },
         RepoError::KeyConflict => AppError::KeyConflict {
+            request_id: request_id.clone(),
+        },
+        RepoError::StaleRevision => AppError::StaleRevision {
             request_id: request_id.clone(),
         },
         RepoError::InvalidInput(_) => AppError::InvalidRequest {

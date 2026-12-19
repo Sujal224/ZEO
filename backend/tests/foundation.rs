@@ -56,6 +56,14 @@ impl KnowledgeStore for TestReadyKnowledge {
     ) -> KnowledgeFuture<'a, Result<(), KnowledgeError>> {
         Box::pin(async { Ok(()) })
     }
+
+    fn delete_revision<'a>(
+        &'a self,
+        _owner_id: OwnerId,
+        _revision_id: &'a str,
+    ) -> KnowledgeFuture<'a, Result<(), KnowledgeError>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 #[derive(Debug)]

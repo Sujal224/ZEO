@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 use zeo_backend::{
-    AppConfig, AppState, Database, DatabaseStatus, KnowledgeStore, QdrantKnowledgeStore,
-    UnconfiguredKnowledgeStore, build_router, shutdown, telemetry,
+    AppConfig, AppState, BlobStore, Database, DatabaseStatus, KnowledgeStore, LocalBlobStore,
+    QdrantKnowledgeStore, UnconfiguredBlobStore, UnconfiguredKnowledgeStore, build_router,
+    shutdown, telemetry,
 };
 use zeo_engine::UnavailableEngine;
 
@@ -36,6 +37,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(UnconfiguredKnowledgeStore)
     };
 
+    let blobs: Arc<dyn BlobStore> = if let Some(blob_dir) = &config.blob_dir {
+        let store = LocalBlobStore::open(blob_dir.expose())?;
+        tracing::info!("private local blob store initialized");
+        Arc::new(store)
+    } else {
+        tracing::warn!("ZEO_BLOB_DIR is unset; document upload endpoints will return 503");
+        Arc::new(UnconfiguredBlobStore)
+    };
+
     let (state, active_db) = if let Some(db_url) = &config.database_url {
         let db = Database::connect(
             db_url.expose(),
@@ -53,7 +63,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             shutdown_token.clone(),
         )
         .with_database(db.clone())
-        .with_knowledge(knowledge);
+        .with_knowledge(knowledge)
+        .with_blob_store(blobs);
         (state, Some(db))
     } else {
         tracing::warn!("DATABASE_URL is unset; /ready will report database not_configured");
@@ -63,7 +74,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             DatabaseStatus::NotConfigured,
             shutdown_token.clone(),
         )
-        .with_knowledge(knowledge);
+        .with_knowledge(knowledge)
+        .with_blob_store(blobs);
         (state, None)
     };
 

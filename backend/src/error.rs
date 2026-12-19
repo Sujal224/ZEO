@@ -21,6 +21,8 @@ pub enum ErrorCode {
     SourceNotReady,
     KeyConflict,
     StaleRevision,
+    FileTooLarge,
+    UnsupportedFormat,
     PayloadTooLarge,
     InvalidProviderOutput,
     DeadlineExceeded,
@@ -66,6 +68,12 @@ pub enum AppError {
     #[error("stale document revision")]
     StaleRevision { request_id: RequestId },
 
+    #[error("uploaded file exceeds size limit")]
+    FileTooLarge { request_id: RequestId },
+
+    #[error("unsupported document format")]
+    UnsupportedFormat { request_id: RequestId },
+
     #[error("request payload too large")]
     PayloadTooLarge { request_id: RequestId },
 
@@ -97,7 +105,10 @@ impl AppError {
             Self::SourceNotReady { .. } | Self::KeyConflict { .. } | Self::StaleRevision { .. } => {
                 StatusCode::CONFLICT
             }
-            Self::PayloadTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::FileTooLarge { .. } | Self::PayloadTooLarge { .. } => {
+                StatusCode::PAYLOAD_TOO_LARGE
+            }
+            Self::UnsupportedFormat { .. } => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::InvalidProviderOutput { .. } => StatusCode::BAD_GATEWAY,
             Self::DeadlineExceeded { .. } => StatusCode::GATEWAY_TIMEOUT,
             Self::DependencyUnavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
@@ -116,6 +127,8 @@ impl AppError {
             Self::SourceNotReady { .. } => ErrorCode::SourceNotReady,
             Self::KeyConflict { .. } => ErrorCode::KeyConflict,
             Self::StaleRevision { .. } => ErrorCode::StaleRevision,
+            Self::FileTooLarge { .. } => ErrorCode::FileTooLarge,
+            Self::UnsupportedFormat { .. } => ErrorCode::UnsupportedFormat,
             Self::PayloadTooLarge { .. } => ErrorCode::PayloadTooLarge,
             Self::InvalidProviderOutput { .. } => ErrorCode::InvalidProviderOutput,
             Self::DeadlineExceeded { .. } => ErrorCode::DeadlineExceeded,
@@ -146,6 +159,8 @@ impl AppError {
             | Self::SourceNotReady { request_id }
             | Self::KeyConflict { request_id }
             | Self::StaleRevision { request_id }
+            | Self::FileTooLarge { request_id }
+            | Self::UnsupportedFormat { request_id }
             | Self::PayloadTooLarge { request_id }
             | Self::InvalidProviderOutput { request_id }
             | Self::DeadlineExceeded { request_id }

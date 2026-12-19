@@ -651,9 +651,10 @@ async fn qdrant_delete_document_scopes_by_owner_and_document()
     ));
 
     store.delete_document(owner, "doc_42").await?;
+    store.delete_revision(owner, "rev_99").await?;
 
     if let Ok(guard) = shared.lock() {
-        assert_eq!(guard.delete_calls.len(), 1);
+        assert_eq!(guard.delete_calls.len(), 2);
         let (name, body, query) = &guard.delete_calls[0];
         assert_eq!(name, "zeo_text_3_v1");
         assert_eq!(query.get("wait").map(String::as_str), Some("true"));
@@ -662,6 +663,15 @@ async fn qdrant_delete_document_scopes_by_owner_and_document()
             json!([
                 { "key": "owner_id", "match": { "value": owner.to_string() } },
                 { "key": "document_id", "match": { "value": "doc_42" } }
+            ])
+        );
+        let (_, rev_body, rev_query) = &guard.delete_calls[1];
+        assert_eq!(rev_query.get("wait").map(String::as_str), Some("true"));
+        assert_eq!(
+            rev_body["filter"]["must"],
+            json!([
+                { "key": "owner_id", "match": { "value": owner.to_string() } },
+                { "key": "revision_id", "match": { "value": "rev_99" } }
             ])
         );
     }

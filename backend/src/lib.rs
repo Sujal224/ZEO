@@ -16,10 +16,13 @@
 
 pub mod app;
 pub mod auth;
+pub mod blob_store;
 pub mod clock;
 pub mod config;
 pub mod db;
+pub mod embeddings;
 pub mod error;
+pub mod ingestion;
 pub mod knowledge;
 pub mod repositories;
 pub mod routes;
@@ -33,9 +36,19 @@ pub use auth::{
     AuthSession, CSRF_HEADER_NAME, EDGE_SIGNATURE_HEADER, IDEMPOTENCY_KEY_HEADER, IssuedSession,
     SESSION_COOKIE_NAME, issue_session,
 };
+pub use blob_store::{
+    BlobStatus, BlobStore, BlobStoreError, LocalBlobStore, StoredBlob, UnconfiguredBlobStore,
+    generate_blob_key, validate_blob_key,
+};
 pub use config::{AppConfig, AppEnv, ConfigError, LogFormat};
 pub use db::{Database, DatabaseError};
+pub use embeddings::{
+    Embedder, EmbedderStatus, EmbeddingError, UnconfiguredEmbedder, validate_embedding_batch,
+};
 pub use error::{AppError, ErrorBody, ErrorCode, ErrorEnvelope};
+pub use ingestion::{
+    ExtractedSegment, ExtractionResult, IngestionError, IngestionKind, IngestionLimits,
+};
 pub use knowledge::{
     KnowledgeChunk, KnowledgeError, KnowledgeHit, KnowledgeSearchScope, KnowledgeStatus,
     KnowledgeStore, QdrantKnowledgeStore, UnconfiguredKnowledgeStore,

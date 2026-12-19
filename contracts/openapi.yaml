@@ -130,14 +130,44 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
     post:
-      summary: Upload document (Phase 03.4 ingestion worker; currently returns 503)
+      summary: Upload a PDF, TXT, or DOCX document for bounded async ingestion
       parameters:
         - $ref: "#/components/parameters/CsrfToken"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 8
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
       responses:
+        "200":
+          description: Idempotent replay or owner-scoped duplicate already active
+        "202":
+          description: Document staged and ingestion job queued
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/CsrfFailed"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          description: Uploaded file exceeds configured size limit (FILE_TOO_LARGE)
+        "415":
+          description: Unsupported document format (UNSUPPORTED_FORMAT)
         "503":
           $ref: "#/components/responses/Unavailable"
 
@@ -185,13 +215,68 @@ paths:
 
   /api/v1/documents/{id}/reindex:
     post:
-      summary: Request document reindex (Phase 03.4 ingestion worker; currently returns 503)
+      summary: Stage a new document revision and durable ingestion job
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - $ref: "#/components/parameters/CsrfToken"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 8
+            maxLength: 128
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                expected_active_revision:
+                  type: integer
+                  minimum: 1
+      responses:
+        "200":
+          description: Idempotent replay matching existing reindex job
+        "202":
+          description: New revision staged and queued
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /api/v1/jobs/dead-letter:
+    get:
+      summary: List owner-scoped dead-letter (terminal failed) ingestion jobs
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Paginated dead-letter job list
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/jobs/{id}/retry:
+    post:
+      summary: Requeue an owner-scoped dead-letter ingestion job
       parameters:
         - $ref: "#/components/parameters/ResourceId"
         - $ref: "#/components/parameters/CsrfToken"
       responses:
-        "503":
-          $ref: "#/components/responses/Unavailable"
+        "202":
+          description: Job reset and requeued
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/CsrfFailed"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /api/v1/conversations:
     post:
@@ -347,12 +432,16 @@ paths:
 
   /api/v1/assets/{id}:
     get:
-      summary: Authorize and serve an owner-scoped asset (503 until blob store lands)
+      summary: Authorize and serve owner-scoped PNG, JPEG, or WebP asset bytes
       parameters:
         - $ref: "#/components/parameters/ResourceId"
       responses:
+        "200":
+          description: Image bytes with X-Content-Type-Options nosniff
         "404":
           $ref: "#/components/responses/NotFound"
+        "415":
+          description: Disallowed asset MIME type
         "503":
           $ref: "#/components/responses/Unavailable"
 
@@ -455,6 +544,8 @@ components:
                 - SOURCE_NOT_READY
                 - KEY_CONFLICT
                 - STALE_REVISION
+                - FILE_TOO_LARGE
+                - UNSUPPORTED_FORMAT
                 - PAYLOAD_TOO_LARGE
                 - INVALID_PROVIDER_OUTPUT
                 - DEADLINE_EXCEEDED

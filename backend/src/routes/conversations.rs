@@ -181,6 +181,9 @@ fn map_repo_error(err: RepoError, request_id: &RequestId) -> AppError {
         RepoError::KeyConflict => AppError::KeyConflict {
             request_id: request_id.clone(),
         },
+        RepoError::StaleRevision => AppError::StaleRevision {
+            request_id: request_id.clone(),
+        },
         RepoError::InvalidInput(_) => AppError::InvalidRequest {
             request_id: request_id.clone(),
         },
