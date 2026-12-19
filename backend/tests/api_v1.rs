@@ -705,12 +705,9 @@ async fn cross_owner_isolation_and_document_tombstone_work()
         )
         .await?;
     assert_eq!(models_resp.status(), StatusCode::OK);
-    assert_eq!(
-        read_json(models_resp).await?["models"]
-            .as_array()
-            .map(Vec::len),
-        Some(3)
-    );
+    let models_json = read_json(models_resp).await?;
+    assert_eq!(models_json["models"].as_array().map(Vec::len), Some(1));
+    assert_eq!(models_json["models"][0]["status"], "unavailable");
 
     // Upload without configured ZEO_BLOB_DIR stays honest (503) while enforcing CSRF + Idempotency-Key
     let upload_resp = app

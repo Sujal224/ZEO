@@ -221,6 +221,10 @@ pub async fn authenticate_session(
 }
 
 /// Enforce `Origin` (same-origin) and constant-time `X-CSRF-Token` validation.
+///
+/// Outside production, if `PUBLIC_ORIGIN` is a loopback HTTP origin (`127.0.0.1:<port>`
+/// or `localhost:<port>`), its matching loopback twin on the exact same scheme and port
+/// is also permitted so local dev works seamlessly on either URL without weakening CSRF.
 pub fn verify_csrf_and_origin(
     config: &AppConfig,
     session: &AuthSession,
@@ -230,7 +234,9 @@ pub fn verify_csrf_and_origin(
     match headers.get(ORIGIN).and_then(|v| v.to_str().ok()) {
         Some(origin) => {
             let allowed = config.public_origin.as_deref();
-            if allowed.is_none_or(|expected| !constant_time_eq(origin.trim(), expected.trim())) {
+            if allowed.is_none_or(|expected| {
+                !is_origin_allowed(origin.trim(), expected.trim(), config.env)
+            }) {
                 return Err(AppError::CsrfFailed {
                     request_id: request_id.clone(),
                 });
@@ -264,6 +270,36 @@ pub fn verify_csrf_and_origin(
     }
 
     Ok(())
+}
+
+fn is_origin_allowed(origin: &str, expected: &str, env: AppEnv) -> bool {
+    if constant_time_eq(origin, expected) {
+        return true;
+    }
+    if env == AppEnv::Production {
+        return false;
+    }
+    if let (Some(port_a), Some(port_b)) = (loopback_http_port(origin), loopback_http_port(expected))
+    {
+        return port_a == port_b;
+    }
+    false
+}
+
+fn loopback_http_port(origin: &str) -> Option<&str> {
+    let rest = origin.strip_prefix("http://")?;
+    let host_port = rest
+        .strip_prefix("127.0.0.1")
+        .or_else(|| rest.strip_prefix("localhost"))?;
+    if host_port.is_empty() {
+        return Some("80");
+    }
+    let port = host_port.strip_prefix(':')?;
+    if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
+        Some(port)
+    } else {
+        None
+    }
 }
 
 /// Verify an HMAC-SHA256 signed edge assertion from the OIDC-terminating reverse proxy.
@@ -357,4 +393,43 @@ pub fn extract_idempotency_key(
     }
 
     Ok(raw.to_owned())
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+
+    #[test]
+    fn dev_allows_matching_loopback_twin_and_blocks_other_origins_and_ports() {
+        assert!(is_origin_allowed(
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            AppEnv::Development
+        ));
+        assert!(is_origin_allowed(
+            "http://127.0.0.1:3000",
+            "http://localhost:3000",
+            AppEnv::Development
+        ));
+        assert!(!is_origin_allowed(
+            "http://localhost:3001",
+            "http://127.0.0.1:3000",
+            AppEnv::Development
+        ));
+        assert!(!is_origin_allowed(
+            "https://evil.example",
+            "http://127.0.0.1:3000",
+            AppEnv::Development
+        ));
+        assert!(!is_origin_allowed(
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            AppEnv::Production
+        ));
+        assert!(is_origin_allowed(
+            "https://zeo.example",
+            "https://zeo.example",
+            AppEnv::Production
+        ));
+    }
 }
