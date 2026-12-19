@@ -9,6 +9,7 @@ use http::StatusCode;
 use serde::Serialize;
 use zeo_engine::EngineHealth;
 
+use crate::knowledge::KnowledgeStatus;
 use crate::state::{AppState, DatabaseStatus};
 
 /// Response returned by `GET /health`.
@@ -33,6 +34,7 @@ pub struct ComponentStatus {
 pub struct ReadinessComponents {
     pub config: ComponentStatus,
     pub database: ComponentStatus,
+    pub knowledge: ComponentStatus,
     pub engine: ComponentStatus,
 }
 
@@ -65,7 +67,8 @@ pub async fn ready(State(state): State<AppState>) -> Response {
         detail: None,
     };
 
-    let (db_ok, database_component) = match &state.database {
+    let db_status = state.database_status().await;
+    let (db_ok, database_component) = match &db_status {
         DatabaseStatus::Ready => (
             true,
             ComponentStatus {
@@ -79,7 +82,7 @@ pub async fn ready(State(state): State<AppState>) -> Response {
             ComponentStatus {
                 status: "not_configured",
                 required: state.config.readiness_require_database,
-                detail: Some("database persistence is scheduled for Phase 03.2".to_owned()),
+                detail: Some("DATABASE_URL is not configured".to_owned()),
             },
         ),
         DatabaseStatus::Unavailable { reason } => (
@@ -87,6 +90,34 @@ pub async fn ready(State(state): State<AppState>) -> Response {
             ComponentStatus {
                 status: "unavailable",
                 required: state.config.readiness_require_database,
+                detail: Some(reason.clone()),
+            },
+        ),
+    };
+
+    let knowledge_status = state.knowledge_status().await;
+    let (knowledge_ok, knowledge_component) = match &knowledge_status {
+        KnowledgeStatus::Ready => (
+            true,
+            ComponentStatus {
+                status: "ready",
+                required: state.config.readiness_require_qdrant,
+                detail: None,
+            },
+        ),
+        KnowledgeStatus::NotConfigured => (
+            false,
+            ComponentStatus {
+                status: "not_configured",
+                required: state.config.readiness_require_qdrant,
+                detail: Some("QDRANT_URL is not configured".to_owned()),
+            },
+        ),
+        KnowledgeStatus::Unavailable { reason } => (
+            false,
+            ComponentStatus {
+                status: "unavailable",
+                required: state.config.readiness_require_qdrant,
                 detail: Some(reason.clone()),
             },
         ),
@@ -113,6 +144,7 @@ pub async fn ready(State(state): State<AppState>) -> Response {
 
     let overall_ready = config_ok
         && (!state.config.readiness_require_database || db_ok)
+        && (!state.config.readiness_require_qdrant || knowledge_ok)
         && (!state.config.readiness_require_engine || engine_ok);
 
     let status_code = if overall_ready {
@@ -128,6 +160,7 @@ pub async fn ready(State(state): State<AppState>) -> Response {
         components: ReadinessComponents {
             config: config_component,
             database: database_component,
+            knowledge: knowledge_component,
             engine: engine_component,
         },
     };

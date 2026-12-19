@@ -10,11 +10,53 @@ use http_body_util::BodyExt;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
-use zeo_backend::{AppConfig, AppEnv, AppState, DatabaseStatus, build_router, shutdown};
+use zeo_backend::knowledge::KnowledgeFuture;
+use zeo_backend::{
+    AppConfig, AppEnv, AppState, DatabaseStatus, KnowledgeChunk, KnowledgeError, KnowledgeHit,
+    KnowledgeSearchScope, KnowledgeStatus, KnowledgeStore, build_router, shutdown,
+};
 use zeo_engine::{
     EngineError, EngineHealth, EnginePort, EngineRequest, EngineStreamEvent, UnavailableEngine,
     port::EngineFuture,
 };
+use zeo_security::OwnerId;
+
+#[derive(Debug)]
+struct TestReadyKnowledge;
+
+impl KnowledgeStore for TestReadyKnowledge {
+    fn health(&self) -> KnowledgeFuture<'_, KnowledgeStatus> {
+        Box::pin(async { KnowledgeStatus::Ready })
+    }
+
+    fn ensure_collection(&self) -> KnowledgeFuture<'_, Result<(), KnowledgeError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn upsert_chunks<'a>(
+        &'a self,
+        _chunks: Vec<KnowledgeChunk>,
+    ) -> KnowledgeFuture<'a, Result<usize, KnowledgeError>> {
+        Box::pin(async { Ok(0) })
+    }
+
+    fn search<'a>(
+        &'a self,
+        _scope: &'a KnowledgeSearchScope,
+        _query_vector: Vec<f32>,
+        _limit: u32,
+    ) -> KnowledgeFuture<'a, Result<Vec<KnowledgeHit>, KnowledgeError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn delete_document<'a>(
+        &'a self,
+        _owner_id: OwnerId,
+        _document_id: &'a str,
+    ) -> KnowledgeFuture<'a, Result<(), KnowledgeError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
 
 #[derive(Debug)]
 struct TestReadyEngine;
@@ -158,21 +200,26 @@ async fn ready_reports_503_when_dependencies_unconfigured_and_200_when_ready()
     let json = read_json(resp).await?;
     assert_eq!(json["status"], "not_ready");
     assert_eq!(json["components"]["database"]["status"], "not_configured");
+    assert_eq!(json["components"]["knowledge"]["status"], "not_configured");
     assert_eq!(json["components"]["engine"]["status"], "unavailable");
 
-    // Ready test double + ready DB -> 200
-    let app_ready = build_router(AppState::new(
-        config,
-        Arc::new(TestReadyEngine),
-        DatabaseStatus::Ready,
-        CancellationToken::new(),
-    ));
+    // Ready test double + ready DB + ready knowledge store -> 200
+    let app_ready = build_router(
+        AppState::new(
+            config,
+            Arc::new(TestReadyEngine),
+            DatabaseStatus::Ready,
+            CancellationToken::new(),
+        )
+        .with_knowledge(Arc::new(TestReadyKnowledge)),
+    );
     let resp = app_ready
         .oneshot(Request::builder().uri("/ready").body(Body::empty())?)
         .await?;
     assert_eq!(resp.status(), StatusCode::OK);
     let json = read_json(resp).await?;
     assert_eq!(json["status"], "ready");
+    assert_eq!(json["components"]["knowledge"]["status"], "ready");
     Ok(())
 }
 
