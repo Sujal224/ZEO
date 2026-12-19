@@ -16,6 +16,8 @@ interface AttachedFileItem {
   id: string;
   name: string;
   revision?: number;
+  /** Optional browser File reference held in memory for live upload to POST /api/v1/documents. */
+  file?: File;
 }
 
 interface WorkspaceState {

@@ -3,13 +3,19 @@
 import { useId, useRef } from "react";
 import { motion } from "motion/react";
 import { useWorkspaceStore } from "@/stores/workspace-store";
+import { useModelsQuery, useSessionQuery } from "@/hooks/use-zeo-api";
 import { KINETIC_SPRING } from "@/lib/motion";
 import type { ModelAlias } from "@/lib/schemas";
 import { cn } from "@/lib/cn";
 
-const MODEL_OPTIONS: Array<{ id: ModelAlias; label: string; detail: string }> = [
+const FALLBACK_MODEL_OPTIONS: Array<{
+  id: ModelAlias;
+  label: string;
+  detail: string;
+  status?: "ready" | "unavailable";
+}> = [
   { id: "auto", label: "Auto", detail: "Select best verified route" },
-  { id: "primary", label: "Primary", detail: "DeepSeek · deepseek-flash" },
+  { id: "primary", label: "Primary", detail: "DeepSeek · primary slot" },
   { id: "alternate", label: "Alternate", detail: "GLM-5.3 Flash (disabled until probed)" },
 ];
 
@@ -19,7 +25,23 @@ export function ModelSelector({ className }: { className?: string }) {
   const model = useWorkspaceStore((s) => s.model);
   const setModel = useWorkspaceStore((s) => s.setModel);
 
-  const label = MODEL_OPTIONS.find((m) => m.id === model)?.label ?? "Auto";
+  const sessionQuery = useSessionQuery();
+  const modelsQuery = useModelsQuery(sessionQuery.isLive);
+
+  const options =
+    sessionQuery.isLive && modelsQuery.data
+      ? modelsQuery.data.models.map((slot) => ({
+          id: slot.alias as ModelAlias,
+          label: slot.label,
+          status: slot.status,
+          detail:
+            slot.status === "ready"
+              ? `Ready · ${slot.capabilities.join(", ")}`
+              : slot.detail ?? "Unavailable",
+        }))
+      : FALLBACK_MODEL_OPTIONS;
+
+  const label = options.find((m) => m.id === model)?.label ?? "Auto";
 
   return (
     <div className={cn("relative inline-flex items-center", className)}>
@@ -42,9 +64,11 @@ export function ModelSelector({ className }: { className?: string }) {
         className="kinetic-popover w-[276px] rounded-[12px] border border-[var(--alloy)] bg-[var(--porcelain)] p-2 shadow-[0_14px_34px_-12px_rgba(28,34,36,0.16)]"
         style={{ margin: "auto" }}
       >
-        <p className="mono-label px-2.5 pb-1.5 pt-1 text-[11px] uppercase">Model slot</p>
+        <p className="mono-label px-2.5 pb-1.5 pt-1 text-[11px] uppercase">
+          {sessionQuery.isLive ? "Live model slots" : "Model slot"}
+        </p>
         <ul className="grid gap-0.5">
-          {MODEL_OPTIONS.map((opt) => (
+          {options.map((opt) => (
             <li key={opt.id}>
               <button
                 type="button"
@@ -57,8 +81,13 @@ export function ModelSelector({ className }: { className?: string }) {
                   model === opt.id && "bg-[var(--titanium)]"
                 )}
               >
-                <span className="text-[14px] font-medium text-[var(--graphite)]">
-                  {opt.label}
+                <span className="flex items-center justify-between gap-2 text-[14px] font-medium text-[var(--graphite)]">
+                  <span>{opt.label}</span>
+                  {opt.status && (
+                    <span className="font-mono text-[10px] uppercase text-[var(--slate)]">
+                      {opt.status}
+                    </span>
+                  )}
                 </span>
                 <span className="text-[12px] text-[var(--slate)]">{opt.detail}</span>
               </button>

@@ -94,6 +94,7 @@ export function KineticComposer({
       addAttachment({
         id: `att_${Date.now()}_${file.name}`,
         name: file.name,
+        file,
       });
     });
   };

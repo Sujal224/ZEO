@@ -15,6 +15,16 @@ import {
   Upload,
 } from "lucide-react";
 import { FocusSidebar } from "@/components/layout/focus-sidebar";
+import {
+  useDeadLetterJobsQuery,
+  useDeleteDocumentMutation,
+  useDocumentSchemaQuery,
+  useDocumentsQuery,
+  useReindexDocumentMutation,
+  useRetryDeadLetterJobMutation,
+  useSessionQuery,
+  useUploadDocumentMutation,
+} from "@/hooks/use-zeo-api";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { INITIAL_DOCUMENTS, SALES_SCHEMA_PREVIEW } from "@/lib/fixtures";
 import { formatBytes } from "@/lib/format";
@@ -44,12 +54,29 @@ const PIPELINE_STEPS: ImportStage[] = [
 
 type FilterTab = "all" | "ready" | "active";
 
+function normalizeStage(raw: string | null): ImportStage {
+  if (
+    raw === "queued" ||
+    raw === "validating" ||
+    raw === "extracting" ||
+    raw === "indexing" ||
+    raw === "verifying" ||
+    raw === "ready" ||
+    raw === "needs_input" ||
+    raw === "failed"
+  ) {
+    return raw;
+  }
+  return "queued";
+}
+
 export default function DataControlPage() {
-  const [docs, setDocs] = useState<DocumentRecord[]>(INITIAL_DOCUMENTS);
+  const [previewDocs, setPreviewDocs] = useState<DocumentRecord[]>(INITIAL_DOCUMENTS);
   const [selectedId, setSelectedId] = useState<string>("ds_sales");
   const [filter, setFilter] = useState<FilterTab>("all");
   const [search, setSearch] = useState("");
   const [dragging, setDragging] = useState(false);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<DocumentRecord | null>(null);
   const deleteDialogRef = useRef<HTMLDialogElement | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
@@ -57,6 +84,37 @@ export default function DataControlPage() {
   const sidebarCollapsed = useWorkspaceStore((s) => s.sidebarCollapsed);
   const toggleSidebar = useWorkspaceStore((s) => s.toggleSidebar);
   const setMobileSidebarOpen = useWorkspaceStore((s) => s.setMobileSidebarOpen);
+
+  const sessionQuery = useSessionQuery();
+  const isLive = sessionQuery.isLive;
+  const liveDocsQuery = useDocumentsQuery(isLive);
+  const dlqQuery = useDeadLetterJobsQuery(isLive);
+  const uploadMutation = useUploadDocumentMutation();
+  const deleteMutation = useDeleteDocumentMutation();
+  const reindexMutation = useReindexDocumentMutation();
+  const retryJobMutation = useRetryDeadLetterJobMutation();
+
+  const docs: DocumentRecord[] = useMemo(() => {
+    if (isLive && liveDocsQuery.data) {
+      return liveDocsQuery.data.items.map((d) => ({
+        id: d.id,
+        displayName: d.display_name,
+        kind: d.kind,
+        revision: d.active_revision ?? 1,
+        stage: normalizeStage(d.import_state),
+        sizeBytes: 0,
+        pagesOrRows:
+          d.page_or_row_count !== null
+            ? d.kind === "xlsx" || d.kind === "csv"
+              ? `${d.page_or_row_count} rows`
+              : `${d.page_or_row_count} pages`
+            : "Pending extraction",
+        warnings: d.error_code ? [d.error_code] : [],
+        updatedAt: d.updated_at,
+      }));
+    }
+    return previewDocs;
+  }, [isLive, liveDocsQuery.data, previewDocs]);
 
   const readyCount = docs.filter((d) => d.stage === "ready").length;
   const activeCount = docs.length - readyCount;
@@ -76,26 +134,64 @@ export default function DataControlPage() {
   const selectedDoc =
     docs.find((d) => d.id === selectedId) ?? filteredDocs[0] ?? docs[0] ?? null;
 
+  const isSelectedSpreadsheet =
+    selectedDoc?.kind === "xlsx" || selectedDoc?.kind === "csv";
+
+  const liveSchemaQuery = useDocumentSchemaQuery(
+    selectedDoc?.id ?? null,
+    isLive && Boolean(isSelectedSpreadsheet) && selectedDoc?.stage === "ready"
+  );
+
   const openDeleteModal = (doc: DocumentRecord) => {
     setPendingDelete(doc);
     deleteDialogRef.current?.showModal();
   };
 
-  const confirmDelete = () => {
+  const confirmDelete = async () => {
     if (!pendingDelete) return;
-    setDocs((prev) => {
-      const next = prev.filter((d) => d.id !== pendingDelete.id);
-      if (selectedId === pendingDelete.id) {
-        setSelectedId(next[0]?.id ?? "");
+    const targetId = pendingDelete.id;
+    setActionMessage(null);
+    if (isLive) {
+      try {
+        await deleteMutation.mutateAsync(targetId);
+        setActionMessage(`Tombstoned ${pendingDelete.displayName}.`);
+      } catch (err) {
+        setActionMessage(err instanceof Error ? err.message : "Delete failed.");
       }
-      return next;
-    });
+    } else {
+      setPreviewDocs((prev) => {
+        const next = prev.filter((d) => d.id !== targetId);
+        if (selectedId === targetId) {
+          setSelectedId(next[0]?.id ?? "");
+        }
+        return next;
+      });
+    }
     setPendingDelete(null);
     deleteDialogRef.current?.close();
   };
 
-  const handleUpload = (files: FileList | null) => {
+  const handleUpload = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
+    setActionMessage(null);
+
+    if (isLive) {
+      for (const file of Array.from(files)) {
+        try {
+          const uploaded = await uploadMutation.mutateAsync(file);
+          setSelectedId(uploaded.document_id);
+          setActionMessage(
+            uploaded.duplicate
+              ? `${file.name} already indexed (duplicate skipped).`
+              : `Queued ${file.name} (rev ${uploaded.revision_number}).`
+          );
+        } catch (err) {
+          setActionMessage(err instanceof Error ? err.message : `Upload failed for ${file.name}.`);
+        }
+      }
+      return;
+    }
+
     const additions: DocumentRecord[] = Array.from(files).map((f, idx) => {
       const ext = f.name.split(".").pop()?.toLowerCase();
       const kind: DocumentRecord["kind"] =
@@ -112,16 +208,41 @@ export default function DataControlPage() {
         updatedAt: new Date().toISOString(),
       };
     });
-    setDocs((prev) => [...additions, ...prev]);
+    setPreviewDocs((prev) => [...additions, ...prev]);
     if (additions[0]) setSelectedId(additions[0].id);
   };
 
-  const isSelectedSpreadsheet =
-    selectedDoc?.kind === "xlsx" || selectedDoc?.kind === "csv";
+  const handleReindex = async (doc: DocumentRecord) => {
+    if (!isLive) return;
+    setActionMessage(null);
+    try {
+      await reindexMutation.mutateAsync(doc.id);
+      setActionMessage(`Queued reindex for ${doc.displayName}.`);
+    } catch (err) {
+      setActionMessage(err instanceof Error ? err.message : "Reindex failed.");
+    }
+  };
 
-  const selectedStageIdx = selectedDoc
-    ? PIPELINE_STEPS.indexOf(selectedDoc.stage)
-    : -1;
+  const handleRetryDeadLetter = async (jobId: string) => {
+    setActionMessage(null);
+    try {
+      await retryJobMutation.mutateAsync(jobId);
+      setActionMessage(`Retried dead-letter job ${jobId}.`);
+    } catch (err) {
+      setActionMessage(err instanceof Error ? err.message : "Retry failed.");
+    }
+  };
+
+  const selectedStageIdx = selectedDoc ? PIPELINE_STEPS.indexOf(selectedDoc.stage) : -1;
+  const deadLetters = isLive ? (dlqQuery.data?.items ?? []) : [];
+
+  const liveSheet = liveSchemaQuery.data?.sheets[0] ?? null;
+  const liveColumns = Array.isArray((liveSheet?.schema as { columns?: unknown } | undefined)?.columns)
+    ? ((liveSheet?.schema as { columns: Array<Record<string, unknown>> }).columns)
+    : [];
+  const liveWarnings = Array.isArray(liveSheet?.warnings)
+    ? liveSheet.warnings.filter((w): w is string => typeof w === "string")
+    : [];
 
   return (
     <div className="flex min-h-dvh w-full bg-[var(--titanium)] lg:h-dvh lg:overflow-hidden">
@@ -157,19 +278,25 @@ export default function DataControlPage() {
                 <span className="mono-label hidden text-[11px] sm:inline">
                   {docs.length} sources · {readyCount} ready
                   {activeCount > 0 ? ` · ${activeCount} processing` : ""}
+                  {isLive ? " · live" : ""}
                 </span>
               </div>
             </div>
           </div>
 
           <div className="flex shrink-0 items-center gap-2.5">
+            {actionMessage && (
+              <span className="hidden max-w-[260px] truncate font-mono text-[11px] text-[var(--slate)] xl:inline">
+                {actionMessage}
+              </span>
+            )}
             <input
               ref={uploadInputRef}
               type="file"
               multiple
               accept=".pdf,.txt,.docx,.csv,.xlsx"
               className="sr-only"
-              onChange={(e) => handleUpload(e.target.files)}
+              onChange={(e) => void handleUpload(e.target.files)}
             />
             <motion.button
               type="button"
@@ -177,10 +304,11 @@ export default function DataControlPage() {
               whileTap={{ scale: 0.97 }}
               transition={KINETIC_SPRING}
               onClick={() => uploadInputRef.current?.click()}
-              className="inline-flex h-[38px] items-center gap-2 rounded-[10px] bg-[var(--graphite)] px-4 font-sans text-[14px] font-medium text-[var(--porcelain)] transition-colors hover:bg-[var(--graphite)]/90"
+              disabled={uploadMutation.isPending}
+              className="inline-flex h-[38px] items-center gap-2 rounded-[10px] bg-[var(--graphite)] px-4 font-sans text-[14px] font-medium text-[var(--porcelain)] transition-colors hover:bg-[var(--graphite)]/90 disabled:opacity-60"
             >
               <Upload className="size-3.5" aria-hidden="true" />
-              <span>Upload</span>
+              <span>{uploadMutation.isPending ? "Uploading…" : "Upload"}</span>
             </motion.button>
           </div>
         </header>
@@ -203,7 +331,7 @@ export default function DataControlPage() {
             onDrop={(e) => {
               e.preventDefault();
               setDragging(false);
-              handleUpload(e.dataTransfer.files);
+              void handleUpload(e.dataTransfer.files);
             }}
             className={cn(
               "flex min-h-0 flex-col overflow-hidden rounded-[16px] bg-[var(--porcelain)] transition-shadow duration-200 lg:col-span-7",
@@ -315,7 +443,7 @@ export default function DataControlPage() {
                           </span>
                         </td>
                         <td className="mono-label px-2 py-2.5 text-right text-[11px] tabular-nums">
-                          {formatBytes(doc.sizeBytes)}
+                          {doc.sizeBytes > 0 ? formatBytes(doc.sizeBytes) : "—"}
                         </td>
                         <td className="px-2 py-2.5 text-right">
                           <button
@@ -336,7 +464,10 @@ export default function DataControlPage() {
 
                   {filteredDocs.length === 0 && (
                     <tr>
-                      <td colSpan={6} className="px-4 py-12 text-center text-[13px] text-[var(--slate)]">
+                      <td
+                        colSpan={6}
+                        className="px-4 py-12 text-center text-[13px] text-[var(--slate)]"
+                      >
                         No sources match this filter. Drop a PDF, DOCX, TXT, CSV, or XLSX file here.
                       </td>
                     </tr>
@@ -345,10 +476,34 @@ export default function DataControlPage() {
               </table>
             </div>
 
+            {/* Compact DLQ retry strip (only visible when live dead-letter jobs exist) */}
+            {deadLetters.length > 0 && (
+              <div className="flex items-center justify-between gap-2 border-t border-[var(--alloy)]/70 bg-[var(--titanium)]/55 px-4 py-2">
+                <span className="mono-label truncate text-[11px]">
+                  {deadLetters.length} failed job(s) in dead-letter queue
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const first = deadLetters[0];
+                    if (first) void handleRetryDeadLetter(first.job_id);
+                  }}
+                  disabled={retryJobMutation.isPending}
+                  className="font-mono text-[11px] font-medium text-[var(--graphite)] hover:opacity-70"
+                >
+                  Retry latest
+                </button>
+              </div>
+            )}
+
             {/* Compact drop hint footer */}
             <div className="flex items-center justify-between border-t border-[var(--alloy)]/70 px-4 py-2.5">
               <p className="mono-label text-[11px]">
-                {dragging ? "Release to stage upload" : "Drop PDF / DOCX / TXT / CSV / XLSX to stage"}
+                {dragging
+                  ? "Release to upload"
+                  : isLive
+                    ? "Drop PDF / DOCX / TXT / CSV / XLSX to ingest live"
+                    : "Drop PDF / DOCX / TXT / CSV / XLSX to stage"}
               </p>
               <button
                 type="button"
@@ -376,8 +531,8 @@ export default function DataControlPage() {
                       {selectedDoc.displayName}
                     </h2>
                     <p className="mono-label mt-0.5 text-[11px]">
-                      rev {selectedDoc.revision} · {selectedDoc.kind.toUpperCase()} ·{" "}
-                      {formatBytes(selectedDoc.sizeBytes)}
+                      rev {selectedDoc.revision} · {selectedDoc.kind.toUpperCase()}
+                      {selectedDoc.sizeBytes > 0 ? ` · ${formatBytes(selectedDoc.sizeBytes)}` : ""}
                     </p>
                   </div>
 
@@ -420,7 +575,69 @@ export default function DataControlPage() {
                     </div>
                   </div>
 
-                  {selectedDoc.id === "ds_sales" ? (
+                  {isLive && isSelectedSpreadsheet && liveSheet ? (
+                    <div className="mt-5">
+                      <div className="flex items-baseline justify-between">
+                        <p className="mono-label text-[11px] uppercase">
+                          Sheet {liveSheet.sheet_name} · {liveSheet.sheet_id}
+                        </p>
+                        <p className="mono-label text-[11px]">{liveSheet.row_count} rows</p>
+                      </div>
+
+                      <div className="mt-2 overflow-x-auto rounded-[10px] bg-[var(--titanium)]/60 px-3 py-2">
+                        <table className="w-full border-collapse text-left text-[12px]">
+                          <thead>
+                            <tr className="border-b border-[var(--alloy)]/80">
+                              <th className="mono-label pb-1.5 pr-2 text-[10px] font-normal">ID</th>
+                              <th className="mono-label pb-1.5 pr-2 text-[10px] font-normal">
+                                COLUMN
+                              </th>
+                              <th className="mono-label pb-1.5 pr-2 text-[10px] font-normal">
+                                TYPE
+                              </th>
+                              <th className="mono-label pb-1.5 text-right text-[10px] font-normal">
+                                NULLS
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[var(--alloy)]/50">
+                            {liveColumns.map((col, idx) => (
+                              <tr key={String(col.id ?? idx)}>
+                                <td className="mono-label py-2 pr-2 text-[11px]">
+                                  {String(col.id ?? "")}
+                                </td>
+                                <td className="py-2 pr-2 font-medium text-[var(--graphite)]">
+                                  {String(col.original_name ?? "")}
+                                </td>
+                                <td className="mono-label py-2 pr-2 text-[11px]">
+                                  {String(col.col_type ?? "")}
+                                </td>
+                                <td className="mono-label py-2 text-right text-[11px] tabular-nums">
+                                  {String(col.null_count ?? 0)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {liveWarnings.length > 0 && (
+                        <div className="mt-4">
+                          <p className="mono-label mb-1.5 text-[11px] uppercase">Import notes</p>
+                          <ul className="grid gap-1.5">
+                            {liveWarnings.map((w) => (
+                              <li
+                                key={w}
+                                className="rounded-[8px] bg-[var(--titanium)]/70 px-3 py-2 font-mono text-[11px] leading-[1.45] text-[var(--slate)]"
+                              >
+                                {w}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  ) : selectedDoc.id === "ds_sales" ? (
                     <div className="mt-5">
                       <div className="flex items-baseline justify-between">
                         <p className="mono-label text-[11px] uppercase">
@@ -502,7 +719,7 @@ export default function DataControlPage() {
                       <div className="rounded-[10px] bg-[var(--titanium)]/65 p-3">
                         <p className="mono-label text-[10px] uppercase">Embedding profile</p>
                         <p className="mt-1 font-mono text-[12px] text-[var(--graphite)]">
-                          google/embeddinggemma-300m · 768d cosine
+                          baai/bge-base-en-v1.5 · 768d cosine
                         </p>
                       </div>
 
@@ -525,12 +742,17 @@ export default function DataControlPage() {
                 <div className="flex items-center justify-between border-t border-[var(--alloy)]/70 px-5 py-2.5">
                   <button
                     type="button"
-                    disabled
-                    className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[var(--slate)] opacity-60"
-                    title="Reindex requires backend API"
+                    disabled={!isLive || reindexMutation.isPending}
+                    onClick={() => void handleReindex(selectedDoc)}
+                    className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[var(--slate)] transition-colors hover:text-[var(--graphite)] disabled:opacity-60"
+                    title={isLive ? "Trigger new revision reindex" : "Reindex requires live session"}
                   >
                     <RotateCw className="size-3" />
-                    Reindex (API offline)
+                    {isLive
+                      ? reindexMutation.isPending
+                        ? "Queueing…"
+                        : "Reindex"
+                      : "Reindex (API offline)"}
                   </button>
                   <button
                     type="button"
@@ -560,7 +782,7 @@ export default function DataControlPage() {
         </footer>
       </main>
 
-      {/* Native <dialog> delete confirmation (Modern Web Guidance) */}
+      {/* Native <dialog> delete confirmation */}
       <dialog
         ref={deleteDialogRef}
         aria-labelledby="delete-doc-title"
@@ -586,7 +808,7 @@ export default function DataControlPage() {
           </button>
           <button
             type="button"
-            onClick={confirmDelete}
+            onClick={() => void confirmDelete()}
             className="h-[40px] rounded-[10px] bg-[var(--graphite)] px-4 text-[14px] font-medium text-[var(--porcelain)]"
           >
             Delete source
