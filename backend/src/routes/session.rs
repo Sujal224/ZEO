@@ -13,6 +13,7 @@ use crate::auth::{
     authenticate_session, build_clear_session_cookie, build_session_cookie, issue_session,
     verify_csrf_and_origin, verify_edge_assertion,
 };
+use crate::blob_store::BlobStatus;
 use crate::error::AppError;
 use crate::knowledge::KnowledgeStatus;
 use crate::repositories::auth_repo;
@@ -62,6 +63,7 @@ pub async fn get_session(
 ) -> Result<Json<SessionResponse>, AppError> {
     let session = authenticate_session(state.db.as_ref(), &headers, &request_id).await?;
     let knowledge_ready = matches!(state.knowledge_status().await, KnowledgeStatus::Ready);
+    let blobs_ready = matches!(state.blob_status().await, BlobStatus::Ready);
     let engine_ready = matches!(state.engine.health(), EngineHealth::Ready);
 
     Ok(Json(SessionResponse {
@@ -71,8 +73,7 @@ pub async fn get_session(
         features: SessionFeatures {
             knowledge_qdrant: knowledge_ready,
             engine_ready,
-            // Honest flags: ingestion workers, analytics compiler, and image tools land later.
-            document_upload: false,
+            document_upload: blobs_ready && state.db.is_some(),
             analytics_execution: false,
             image_generation: false,
         },

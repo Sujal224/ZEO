@@ -1,7 +1,7 @@
 //! Axum router assembly, security headers, correlation IDs, limits, and redacted tracing.
 
 use axum::Router;
-use axum::extract::{Extension, Request};
+use axum::extract::{DefaultBodyLimit, Extension, Request};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{delete, get, post};
@@ -35,16 +35,25 @@ const PERMISSIONS_POLICY_HEADER: HeaderName = HeaderName::from_static("permissio
 pub fn build_router(state: AppState) -> Router {
     let config = state.config.clone();
 
-    let api_v1 = Router::new()
+    let upload_limit = usize::try_from(config.max_upload_bytes).unwrap_or(25 * 1024 * 1024);
+    let body_limit = config.request_body_limit_bytes;
+
+    // Upload route gets the larger bounded streaming multipart limit (25 MiB default)
+    // plus a small envelope margin so multipart headers/boundaries don't cause false 400s
+    // before the streaming handler emits canonical 413 FILE_TOO_LARGE.
+    let envelope_limit = upload_limit.saturating_add(64 * 1024);
+    let upload_route = Router::new()
+        .route("/documents", post(documents::upload_document))
+        .layer(DefaultBodyLimit::max(envelope_limit))
+        .layer(RequestBodyLimitLayer::new(envelope_limit));
+
+    let control_plane_api = Router::new()
         .route("/openapi.yaml", get(openapi::get_openapi_yaml))
         .route("/session", get(session::get_session))
         .route("/session/establish", post(session::establish_session))
         .route("/session/logout", post(session::logout))
         .route("/models", get(models::list_models))
-        .route(
-            "/documents",
-            get(documents::list_documents).post(documents::upload_document_unavailable),
-        )
+        .route("/documents", get(documents::list_documents))
         .route("/documents/{id}", delete(documents::delete_document))
         .route(
             "/documents/{id}/status",
@@ -54,10 +63,9 @@ pub fn build_router(state: AppState) -> Router {
             "/documents/{id}/schema",
             get(documents::get_document_schema),
         )
-        .route(
-            "/documents/{id}/reindex",
-            post(documents::reindex_document_unavailable),
-        )
+        .route("/documents/{id}/reindex", post(documents::reindex_document))
+        .route("/jobs/dead-letter", get(documents::list_dead_letter_jobs))
+        .route("/jobs/{id}/retry", post(documents::retry_dead_letter_job))
         .route(
             "/conversations",
             post(conversations::create_conversation).get(conversations::list_conversations),
@@ -73,6 +81,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/runs/{id}/results/{result}", get(runs::get_run_result))
         .route("/assets/{id}", get(runs::get_asset))
         .route("/metrics", get(metrics::get_metrics))
+        .layer(RequestBodyLimitLayer::new(body_limit));
+
+    let api_v1 = control_plane_api
+        .merge(upload_route)
         .fallback(not_found_handler);
 
     let router = Router::new()
@@ -82,14 +94,18 @@ pub fn build_router(state: AppState) -> Router {
         .fallback(not_found_handler)
         .with_state(state);
 
-    apply_middleware(router, &config)
+    apply_shared_middleware(router, &config)
 }
 
 /// Apply the standard ZEO HTTP middleware stack (security headers, correlation IDs,
 /// redacted tracing, request timeout, and body-size enforcement).
 pub fn apply_middleware(router: Router, config: &crate::config::AppConfig) -> Router {
-    let request_timeout = config.request_timeout();
     let body_limit = config.request_body_limit_bytes;
+    apply_shared_middleware(router.layer(RequestBodyLimitLayer::new(body_limit)), config)
+}
+
+fn apply_shared_middleware(router: Router, config: &crate::config::AppConfig) -> Router {
+    let request_timeout = config.request_timeout();
 
     let trace_layer = TraceLayer::new_for_http()
         .make_span_with(|req: &Request| {
@@ -112,7 +128,6 @@ pub fn apply_middleware(router: Router, config: &crate::config::AppConfig) -> Ro
         .on_response(DefaultOnResponse::new().level(Level::INFO));
 
     router
-        .layer(RequestBodyLimitLayer::new(body_limit))
         .layer(middleware::from_fn(normalize_middleware_errors))
         .layer(middleware::from_fn_with_state(
             request_timeout,

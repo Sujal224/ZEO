@@ -22,6 +22,9 @@ const DEFAULT_QDRANT_TIMEOUT_SECS: u64 = 10;
 const DEFAULT_SESSION_TTL_SECS: u64 = 86_400; // 24h
 const DEFAULT_SSE_HEARTBEAT_SECS: u64 = 15;
 const DEFAULT_CHAT_DEADLINE_SECS: u64 = 120;
+const DEFAULT_MAX_UPLOAD_BYTES: u64 = 25 * 1024 * 1024; // 25 MiB
+const DEFAULT_WORKER_POLL_MS: u64 = 1_000;
+const DEFAULT_WORKER_MAX_CONCURRENCY: usize = 2;
 
 /// Deployment environment classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +119,13 @@ pub struct AppConfig {
     pub sse_heartbeat_secs: u64,
     #[validate(range(min = 5, max = 300))]
     pub chat_deadline_secs: u64,
+    pub blob_dir: Option<Redacted<String>>,
+    #[validate(range(min = 1_024, max = 104_857_600))]
+    pub max_upload_bytes: u64,
+    #[validate(range(min = 100, max = 30_000))]
+    pub worker_poll_ms: u64,
+    #[validate(range(min = 1, max = 16))]
+    pub worker_max_concurrency: usize,
     pub readiness_require_database: bool,
     pub readiness_require_qdrant: bool,
     pub readiness_require_engine: bool,
@@ -147,6 +157,10 @@ impl fmt::Debug for AppConfig {
             .field("allowed_owner_subject", &self.allowed_owner_subject)
             .field("sse_heartbeat_secs", &self.sse_heartbeat_secs)
             .field("chat_deadline_secs", &self.chat_deadline_secs)
+            .field("blob_dir", &self.blob_dir)
+            .field("max_upload_bytes", &self.max_upload_bytes)
+            .field("worker_poll_ms", &self.worker_poll_ms)
+            .field("worker_max_concurrency", &self.worker_max_concurrency)
             .field(
                 "readiness_require_database",
                 &self.readiness_require_database,
@@ -270,6 +284,15 @@ impl AppConfig {
             "ZEO_CHAT_DEADLINE_SECS",
             DEFAULT_CHAT_DEADLINE_SECS,
         )?;
+        let blob_dir = non_empty(&lookup, "ZEO_BLOB_DIR").map(Redacted::new);
+        let max_upload_bytes =
+            parse_num(&lookup, "ZEO_MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES)?;
+        let worker_poll_ms = parse_num(&lookup, "ZEO_WORKER_POLL_MS", DEFAULT_WORKER_POLL_MS)?;
+        let worker_max_concurrency = parse_num(
+            &lookup,
+            "ZEO_WORKER_MAX_CONCURRENCY",
+            DEFAULT_WORKER_MAX_CONCURRENCY,
+        )?;
 
         let readiness_require_database =
             parse_bool(&lookup, "ZEO_READINESS_REQUIRE_DATABASE", true)?;
@@ -300,6 +323,10 @@ impl AppConfig {
             allowed_owner_subject,
             sse_heartbeat_secs,
             chat_deadline_secs,
+            blob_dir,
+            max_upload_bytes,
+            worker_poll_ms,
+            worker_max_concurrency,
             readiness_require_database,
             readiness_require_qdrant,
             readiness_require_engine,

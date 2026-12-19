@@ -126,6 +126,14 @@ pub trait KnowledgeStore: Send + Sync + fmt::Debug {
         owner_id: OwnerId,
         document_id: &'a str,
     ) -> KnowledgeFuture<'a, Result<(), KnowledgeError>>;
+
+    /// Purge knowledge points belonging ONLY to `owner_id` and one staged `revision_id`
+    /// (preserves any healthy active revision of the same document).
+    fn delete_revision<'a>(
+        &'a self,
+        owner_id: OwnerId,
+        revision_id: &'a str,
+    ) -> KnowledgeFuture<'a, Result<(), KnowledgeError>>;
 }
 
 /// Honest fallback when `QDRANT_URL` is not configured. Never fabricates search hits.
@@ -173,6 +181,18 @@ impl KnowledgeStore for UnconfiguredKnowledgeStore {
         &'a self,
         _owner_id: OwnerId,
         _document_id: &'a str,
+    ) -> KnowledgeFuture<'a, Result<(), KnowledgeError>> {
+        Box::pin(async {
+            Err(KnowledgeError::Unavailable {
+                reason: "QDRANT_URL is not configured".to_owned(),
+            })
+        })
+    }
+
+    fn delete_revision<'a>(
+        &'a self,
+        _owner_id: OwnerId,
+        _revision_id: &'a str,
     ) -> KnowledgeFuture<'a, Result<(), KnowledgeError>> {
         Box::pin(async {
             Err(KnowledgeError::Unavailable {
@@ -628,6 +648,46 @@ impl KnowledgeStore for QdrantKnowledgeStore {
                 .await
                 .map_err(|_| KnowledgeError::Unavailable {
                     reason: "failed to delete document points from Qdrant".to_owned(),
+                })?;
+
+            if !resp.status().is_success() {
+                return Err(KnowledgeError::UpstreamRejected {
+                    status: resp.status().as_u16(),
+                });
+            }
+
+            Ok(())
+        })
+    }
+
+    fn delete_revision<'a>(
+        &'a self,
+        owner_id: OwnerId,
+        revision_id: &'a str,
+    ) -> KnowledgeFuture<'a, Result<(), KnowledgeError>> {
+        Box::pin(async move {
+            if revision_id.trim().is_empty() {
+                return Err(KnowledgeError::InvalidScope {
+                    reason: "revision_id must not be empty".to_owned(),
+                });
+            }
+            let url = format!(
+                "{}/collections/{}/points/delete?wait=true",
+                self.base_url, self.collection
+            );
+            let resp = self
+                .apply_auth(self.client.post(url).json(&json!({
+                    "filter": {
+                        "must": [
+                            { "key": "owner_id", "match": { "value": owner_id.to_string() } },
+                            { "key": "revision_id", "match": { "value": revision_id } }
+                        ]
+                    }
+                })))
+                .send()
+                .await
+                .map_err(|_| KnowledgeError::Unavailable {
+                    reason: "failed to delete revision points from Qdrant".to_owned(),
                 })?;
 
             if !resp.status().is_success() {

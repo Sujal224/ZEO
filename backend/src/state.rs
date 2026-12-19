@@ -5,8 +5,10 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use zeo_engine::EnginePort;
 
+use crate::blob_store::{BlobStatus, BlobStore, UnconfiguredBlobStore};
 use crate::config::AppConfig;
 use crate::db::Database;
+use crate::embeddings::{Embedder, UnconfiguredEmbedder};
 use crate::knowledge::{KnowledgeStatus, KnowledgeStore, UnconfiguredKnowledgeStore};
 use crate::streaming::ActiveRuns;
 
@@ -27,6 +29,8 @@ pub struct AppState {
     pub config: Arc<AppConfig>,
     pub engine: Arc<dyn EnginePort>,
     pub knowledge: Arc<dyn KnowledgeStore>,
+    pub blobs: Arc<dyn BlobStore>,
+    pub embedder: Arc<dyn Embedder>,
     pub db: Option<Database>,
     pub database: DatabaseStatus,
     pub active_runs: ActiveRuns,
@@ -50,6 +54,8 @@ impl AppState {
             config,
             engine,
             knowledge: Arc::new(UnconfiguredKnowledgeStore),
+            blobs: Arc::new(UnconfiguredBlobStore),
+            embedder: Arc::new(UnconfiguredEmbedder::default()),
             db: None,
             database,
             active_runs: ActiveRuns::default(),
@@ -64,6 +70,25 @@ impl AppState {
     pub fn with_knowledge(mut self, knowledge: Arc<dyn KnowledgeStore>) -> Self {
         self.knowledge = knowledge;
         self
+    }
+
+    /// Attach a private `BlobStore` implementation.
+    #[must_use]
+    pub fn with_blob_store(mut self, blobs: Arc<dyn BlobStore>) -> Self {
+        self.blobs = blobs;
+        self
+    }
+
+    /// Attach a provider-neutral `Embedder` implementation.
+    #[must_use]
+    pub fn with_embedder(mut self, embedder: Arc<dyn Embedder>) -> Self {
+        self.embedder = embedder;
+        self
+    }
+
+    /// Evaluate live private blob store readiness.
+    pub async fn blob_status(&self) -> BlobStatus {
+        self.blobs.health().await
     }
 
     /// Attach a live SQLite `Database` pool so `GET /ready` executes live probes.

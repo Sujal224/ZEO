@@ -100,6 +100,14 @@ impl KnowledgeStore for RecordingKnowledge {
             Ok(())
         })
     }
+
+    fn delete_revision<'a>(
+        &'a self,
+        _owner_id: OwnerId,
+        _revision_id: &'a str,
+    ) -> KnowledgeFuture<'a, Result<(), KnowledgeError>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 #[derive(Debug)]
@@ -704,7 +712,7 @@ async fn cross_owner_isolation_and_document_tombstone_work()
         Some(3)
     );
 
-    // Upload stub stays honest (503) while enforcing CSRF
+    // Upload without configured ZEO_BLOB_DIR stays honest (503) while enforcing CSRF + Idempotency-Key
     let upload_resp = app
         .clone()
         .oneshot(
@@ -713,7 +721,9 @@ async fn cross_owner_isolation_and_document_tombstone_work()
                 .uri("/api/v1/documents")
                 .header("cookie", &cookie_a)
                 .header(CSRF_HEADER_NAME, &sess_a.csrf_token)
-                .body(Body::empty())?,
+                .header(IDEMPOTENCY_KEY_HEADER, "idem-no-blob-01")
+                .header("content-type", "multipart/form-data; boundary=emptyb")
+                .body(Body::from("--emptyb--\r\n"))?,
         )
         .await?;
     assert_eq!(upload_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
