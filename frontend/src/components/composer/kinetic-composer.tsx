@@ -1,7 +1,10 @@
 "use client";
 
 import { useId, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { useWorkspaceStore, type ComposerVisualState } from "@/stores/workspace-store";
+import { ModelSelector } from "@/components/layout/model-selector";
+import { KINETIC_EASE, KINETIC_SPRING } from "@/lib/motion";
 import { cn } from "@/lib/cn";
 import type { ZeoMode } from "@/lib/schemas";
 
@@ -33,11 +36,8 @@ const TOOL_OPTIONS: Array<{ id: ZeoMode; label: string; hint: string }> = [
 ];
 
 /**
- * Exact Figma `Composer` component (node 2:92 — 768 × 162, radius 18px, Porcelain #F6F6F2).
- * Variants:
- * - State=Idle: "Ask a question or drop a file…", Titanium Send button
- * - State=Attached: Graphite prompt, mono attachment pill, Vermilion Send button
- * - State=Processing: "Ask a follow-up…", Graphite Stop button with Porcelain label
+ * KINETIC `Composer` component (768 × 162, radius 18px, Porcelain #F6F6F2).
+ * Calm neutral Graphite/Titanium/Porcelain controls with fluid spring interactions.
  */
 export function KineticComposer({
   forcedState,
@@ -99,9 +99,13 @@ export function KineticComposer({
   };
 
   const surface = (
-    <div
+    <motion.div
       data-testid="kinetic-composer"
       data-state={visualState}
+      animate={{
+        scale: dragging ? 1.006 : 1,
+      }}
+      transition={KINETIC_SPRING}
       onDragOver={(e) => {
         if (readOnly) return;
         e.preventDefault();
@@ -115,8 +119,9 @@ export function KineticComposer({
         handleFileChange(e.dataTransfer.files);
       }}
       className={cn(
-        "relative h-[162px] w-full max-w-[768px] rounded-[18px] bg-[var(--porcelain)] transition-colors",
-        dragging && "ring-2 ring-[var(--vermilion)]",
+        "relative h-[162px] w-full max-w-[768px] rounded-[18px] bg-[var(--porcelain)] shadow-[0_1px_2px_rgba(28,34,36,0.025)] transition-[box-shadow,background-color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]",
+        "focus-within:shadow-[0_14px_38px_-18px_rgba(28,34,36,0.14)]",
+        dragging && "shadow-[0_18px_46px_-18px_rgba(28,34,36,0.18)] bg-[#fcfcfa]",
         className
       )}
     >
@@ -152,69 +157,94 @@ export function KineticComposer({
           }
         }}
         className={cn(
-          "absolute left-[24px] right-[24px] top-[21px] h-[40px] resize-none bg-transparent font-sans text-[20px] font-normal leading-[normal] tracking-[-0.02em] text-[var(--graphite)] placeholder:text-[var(--slate)] focus:outline-none",
+          "absolute left-[24px] right-[24px] top-[21px] h-[40px] resize-none appearance-none border-0 bg-transparent font-sans text-[20px] font-normal leading-[normal] tracking-[-0.02em] text-[var(--graphite)] shadow-none outline-none ring-0 placeholder:text-[var(--slate)] transition-colors duration-200 focus:border-0 focus:shadow-none focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0",
           isProcessing && "placeholder:text-[var(--slate)]"
         )}
       />
 
       {/* Attachment pill row — exact Figma position (left: 24px, top: 64px) */}
-      {(forcedAttachment || (!forcedValue && attachments.length > 0)) && !isProcessing && (
-        <div className="absolute left-[24px] right-[24px] top-[64px] flex items-center gap-4 overflow-x-auto">
-          {forcedAttachment ? (
-            <span className="mono-label inline-flex items-center gap-5 whitespace-nowrap">
-              <span>{forcedAttachment}</span>
-              <span aria-hidden="true">×</span>
-            </span>
-          ) : (
-            attachments.map((att) => (
-              <span
-                key={att.id}
-                className="mono-label inline-flex items-center gap-4 whitespace-nowrap"
-              >
-                <span>{att.name}</span>
-                <button
-                  type="button"
-                  aria-label={`Remove ${att.name}`}
-                  onClick={() => removeAttachment(att.id)}
-                  className="text-[var(--slate)] transition-colors hover:text-[var(--graphite)]"
-                >
-                  ×
-                </button>
+      <AnimatePresence initial={false}>
+        {(forcedAttachment || (!forcedValue && attachments.length > 0)) && !isProcessing && (
+          <motion.div
+            key="attachment-row"
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -3 }}
+            transition={{ duration: 0.2, ease: KINETIC_EASE }}
+            className="absolute left-[24px] right-[24px] top-[64px] flex items-center gap-4 overflow-x-auto"
+          >
+            {forcedAttachment ? (
+              <span className="mono-label inline-flex items-center gap-5 whitespace-nowrap">
+                <span>{forcedAttachment}</span>
+                <span aria-hidden="true">×</span>
               </span>
-            ))
-          )}
-        </div>
-      )}
+            ) : (
+              <AnimatePresence initial={false}>
+                {attachments.map((att) => (
+                  <motion.span
+                    key={att.id}
+                    layout
+                    initial={{ opacity: 0, scale: 0.94, y: 3 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.92, y: -2 }}
+                    transition={KINETIC_SPRING}
+                    className="mono-label inline-flex items-center gap-4 whitespace-nowrap"
+                  >
+                    <span>{att.name}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${att.name}`}
+                      onClick={() => removeAttachment(att.id)}
+                      className="rounded text-[var(--slate)] transition-colors duration-150 hover:text-[var(--graphite)]"
+                    >
+                      ×
+                    </button>
+                  </motion.span>
+                ))}
+              </AnimatePresence>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Bottom tools cluster — exact Figma position (left: 24px, top: 113px, gap: 22px) */}
       <div className="absolute bottom-[23px] left-[24px] flex items-center gap-[22px] leading-none text-[var(--graphite)]">
-        <button
+        <motion.button
           type="button"
+          whileHover={readOnly ? undefined : { y: -0.5 }}
+          whileTap={readOnly ? undefined : { scale: 0.96 }}
+          transition={KINETIC_SPRING}
           onClick={() => fileInputRef.current?.click()}
           disabled={readOnly}
           aria-label="Add source file"
-          className="inline-flex items-center gap-[22px] font-sans text-[15px] font-medium leading-normal text-[var(--graphite)] transition-opacity hover:opacity-75 disabled:cursor-default disabled:hover:opacity-100"
+          className="group inline-flex items-center gap-[22px] rounded-md border-0 font-sans text-[15px] font-medium leading-normal text-[var(--graphite)] outline-none transition-opacity duration-200 hover:opacity-70 focus:outline-none focus-visible:outline-none focus-visible:opacity-65 disabled:cursor-default disabled:hover:opacity-100"
         >
-          <span className="text-[21px] font-normal leading-none" aria-hidden="true">
+          <span
+            className="text-[21px] font-normal leading-none transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:rotate-90"
+            aria-hidden="true"
+          >
             ＋
           </span>
           <span>Attach</span>
-        </button>
+        </motion.button>
 
-        <button
+        <motion.button
           type="button"
+          whileHover={{ y: -0.5 }}
+          whileTap={{ scale: 0.96 }}
+          transition={KINETIC_SPRING}
           popoverTarget={toolsPopoverId}
           aria-label="Select mode and tools"
-          className="inline-flex items-center whitespace-pre font-sans text-[15px] font-medium leading-normal text-[var(--graphite)] transition-opacity hover:opacity-75"
+          className="inline-flex items-center whitespace-pre rounded-md border-0 font-sans text-[15px] font-medium leading-normal text-[var(--graphite)] outline-none transition-opacity duration-200 hover:opacity-70 focus:outline-none focus-visible:outline-none focus-visible:opacity-65"
         >
           {mode === "auto" ? "Tools  ↓" : `${mode[0]?.toUpperCase()}${mode.slice(1)}  ↓`}
-        </button>
+        </motion.button>
 
         <div
           ref={toolsPopoverRef}
           id={toolsPopoverId}
           popover="auto"
-          className="kinetic-popover w-[248px] rounded-[12px] border border-[var(--alloy)] bg-[var(--porcelain)] p-2 shadow-sm"
+          className="kinetic-popover w-[248px] rounded-[12px] border border-[var(--alloy)] bg-[var(--porcelain)] p-2 shadow-[0_14px_34px_-12px_rgba(28,34,36,0.16)]"
           style={{ margin: "auto" }}
         >
           <p className="mono-label px-2.5 pb-1.5 pt-1 text-[11px] uppercase">Mode</p>
@@ -228,7 +258,7 @@ export function KineticComposer({
                     toolsPopoverRef.current?.hidePopover?.();
                   }}
                   className={cn(
-                    "flex w-full flex-col rounded-[8px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--titanium)]",
+                    "flex w-full flex-col rounded-[8px] px-2.5 py-2 text-left transition-all duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:translate-x-[2px] hover:bg-[var(--titanium)]",
                     mode === opt.id && "bg-[var(--titanium)]"
                   )}
                 >
@@ -243,23 +273,58 @@ export function KineticComposer({
         </div>
       </div>
 
-      {/* Primary action button — exact Figma position (right: 17px, bottom: 16px, 96 × 44, radius 10px) */}
-      <button
-        type="button"
-        onClick={handleSubmit}
-        data-testid="composer-action"
-        className={cn(
-          "absolute bottom-[16px] right-[17px] inline-flex h-[44px] w-[96px] items-center justify-center rounded-[10px] font-sans text-[16px] font-medium leading-normal transition-colors",
-          isProcessing
-            ? "bg-[var(--graphite)] text-[var(--porcelain)] hover:opacity-90"
-            : isAttached
-              ? "bg-[var(--vermilion)] text-[var(--graphite)] hover:brightness-95"
-              : "bg-[var(--titanium)] text-[var(--graphite)] hover:bg-[var(--alloy)]/60"
-        )}
-      >
-        {isProcessing ? "Stop" : "Send  ↗"}
-      </button>
-    </div>
+      {/* Right actions: model selector + primary action button */}
+      <div className="absolute bottom-[16px] right-[17px] flex items-center gap-[18px]">
+        <ModelSelector />
+
+        <motion.button
+          type="button"
+          onClick={handleSubmit}
+          data-testid="composer-action"
+          whileHover={{ y: -1, scale: 1.01 }}
+          whileTap={{ scale: 0.96 }}
+          transition={KINETIC_SPRING}
+          className={cn(
+            "group inline-flex h-[44px] w-[96px] items-center justify-center overflow-hidden rounded-[10px] border-0 font-sans text-[16px] font-medium leading-normal outline-none transition-colors duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] focus:outline-none focus-visible:outline-none",
+            isProcessing || isAttached
+              ? "bg-[var(--graphite)] text-[var(--porcelain)] hover:bg-[var(--graphite)]/90"
+              : "bg-[var(--titanium)] text-[var(--graphite)] hover:bg-[var(--alloy)]/55"
+          )}
+        >
+          <AnimatePresence mode="wait" initial={false}>
+            {isProcessing ? (
+              <motion.span
+                key="stop-label"
+                initial={{ opacity: 0, y: 5 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -5 }}
+                transition={{ duration: 0.16, ease: KINETIC_EASE }}
+                className="whitespace-nowrap"
+              >
+                Stop
+              </motion.span>
+            ) : (
+              <motion.span
+                key="send-label"
+                initial={{ opacity: 0, y: 5 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -5 }}
+                transition={{ duration: 0.16, ease: KINETIC_EASE }}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <span>Send</span>
+                <span
+                  aria-hidden="true"
+                  className="inline-block transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:-translate-y-[1.5px] group-hover:translate-x-[1.5px]"
+                >
+                  ↗
+                </span>
+              </motion.span>
+            )}
+          </AnimatePresence>
+        </motion.button>
+      </div>
+    </motion.div>
   );
 
   if (inWell) {

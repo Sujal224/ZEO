@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { motion } from "motion/react";
 import { DirectionalMark } from "@/components/brand/directional-mark";
 import { KineticComposer } from "@/components/composer/kinetic-composer";
-import { ModelSelector } from "@/components/layout/model-selector";
+import { KINETIC_EASE } from "@/lib/motion";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 
 /**
@@ -65,7 +66,6 @@ export default function IndexViewPage() {
             </nav>
 
             <div className="flex items-center gap-6 font-sans text-[15px] font-medium tracking-[-0.01em] text-[var(--graphite)] lg:gap-[34px]">
-              <ModelSelector />
               <button
                 type="button"
                 onClick={() => setSettingsOpen(true)}
@@ -80,12 +80,22 @@ export default function IndexViewPage() {
 
         {/* Body */}
         <section className="flex flex-1 flex-col px-6 pb-16 pt-14 lg:pl-[84px] lg:pr-[92px] lg:pt-[69px]">
-          <h1 className="font-sans text-[clamp(2.25rem,4.5vw,58px)] font-medium leading-[normal] tracking-[-0.04em] text-[var(--graphite)]">
+          <motion.h1
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.4, ease: KINETIC_EASE }}
+            className="font-sans text-[clamp(2.25rem,4.5vw,58px)] font-medium leading-[normal] tracking-[-0.04em] text-[var(--graphite)]"
+          >
             Pick up where you left off.
-          </h1>
+          </motion.h1>
 
           {/* Ruled conversation index table */}
-          <div className="mt-[62px] overflow-x-auto">
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.42, delay: 0.06, ease: KINETIC_EASE }}
+            className="mt-[62px] overflow-x-auto"
+          >
             <table className="w-full min-w-[600px] border-collapse text-left">
               <thead>
                 <tr className="border-b border-[var(--alloy)]">
@@ -122,17 +132,22 @@ export default function IndexViewPage() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </motion.div>
 
           {/* Bottom new chat composer row */}
-          <div className="mt-auto flex flex-col gap-6 pt-16 lg:flex-row lg:items-center lg:gap-[133px]">
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.4, delay: 0.12, ease: KINETIC_EASE }}
+            className="mt-auto flex flex-col gap-6 pt-16 lg:flex-row lg:items-center lg:gap-[133px]"
+          >
             <p className="mono-label whitespace-nowrap lg:pl-[2px]">NEW CHAT</p>
             <KineticComposer
               onSend={({ prompt }) => {
                 router.push(`/chat/quarterly-revenue?q=${encodeURIComponent(prompt)}`);
               }}
             />
-          </div>
+          </motion.div>
         </section>
       </main>
     </div>

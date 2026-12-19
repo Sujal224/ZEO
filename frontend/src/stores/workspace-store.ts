@@ -32,6 +32,7 @@ interface WorkspaceState {
   activeCitation: CitationRef | null;
   conversations: ConversationSummary[];
   reducedMotionOverride: boolean;
+  allowFallback: boolean;
 
   setSidebarCollapsed: (collapsed: boolean) => void;
   toggleSidebar: () => void;
@@ -49,6 +50,8 @@ interface WorkspaceState {
   setActiveCitation: (citation: CitationRef | null) => void;
   addConversation: (conv: ConversationSummary) => void;
   setReducedMotionOverride: (value: boolean) => void;
+  setAllowFallback: (value: boolean) => void;
+  resetLocalDraft: () => void;
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set) => ({
@@ -65,6 +68,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   activeCitation: null,
   conversations: RECENT_CONVERSATIONS,
   reducedMotionOverride: false,
+  allowFallback: false,
 
   setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
@@ -123,4 +127,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       conversations: [conv, ...s.conversations.filter((c) => c.id !== conv.id)],
     })),
   setReducedMotionOverride: (reducedMotionOverride) => set({ reducedMotionOverride }),
+  setAllowFallback: (allowFallback) => set({ allowFallback }),
+  resetLocalDraft: () =>
+    set({
+      draft: "",
+      attachments: [],
+      composerState: "idle",
+      mode: "auto",
+      model: "auto",
+      allowFallback: false,
+      reducedMotionOverride: false,
+    }),
 }));

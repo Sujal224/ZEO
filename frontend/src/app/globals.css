@@ -16,6 +16,7 @@
   --ink-primary: var(--graphite);
   --ink-secondary: var(--slate);
   --accent-kinetic: var(--vermilion);
+  --ease-kinetic: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @theme inline {
@@ -31,23 +32,25 @@
   --font-mono: var(--font-geist-mono), "Geist Mono", ui-monospace, monospace;
 }
 
-html,
-body {
-  background-color: var(--titanium);
-  color: var(--graphite);
-  font-family: var(--font-geist-sans), "Geist", ui-sans-serif, system-ui, sans-serif;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  overflow-x: clip;
-}
+@layer base {
+  html,
+  body {
+    background-color: var(--titanium);
+    color: var(--graphite);
+    font-family: var(--font-geist-sans), "Geist", ui-sans-serif, system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
+  }
 
-* {
-  box-sizing: border-box;
-}
+  * {
+    box-sizing: border-box;
+  }
 
-:focus-visible {
-  outline: 2px solid var(--vermilion);
-  outline-offset: 2px;
+  :focus-visible {
+    outline: 2px solid rgb(28 34 36 / 0.32);
+    outline-offset: 2px;
+  }
 }
 
 /* Native <dialog> modal scroll containment (Modern Web Guidance) */
@@ -58,54 +61,71 @@ dialog:modal {
 dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
-  background-color: rgb(28 34 36 / 0.28);
-  backdrop-filter: blur(2px);
+  background-color: rgb(28 34 36 / 0.24);
+  backdrop-filter: blur(4px);
+  opacity: 0;
+  transition:
+    opacity 220ms var(--ease-kinetic),
+    display 220ms var(--ease-kinetic),
+    overlay 220ms var(--ease-kinetic);
+  transition-behavior: allow-discrete;
+}
+
+dialog[open]::backdrop {
+  opacity: 1;
+}
+
+@starting-style {
+  dialog[open]::backdrop {
+    opacity: 0;
+  }
 }
 
 /* Discrete top-layer transition for dialog & popover */
 dialog.kinetic-dialog {
   opacity: 0;
-  transform: translateY(8px);
+  transform: translateY(10px) scale(0.985);
   transition:
-    opacity 180ms ease-out,
-    transform 180ms ease-out,
-    display 180ms ease-out,
-    overlay 180ms ease-out;
+    opacity 240ms var(--ease-kinetic),
+    transform 240ms var(--ease-kinetic),
+    display 240ms var(--ease-kinetic),
+    overlay 240ms var(--ease-kinetic);
   transition-behavior: allow-discrete;
 }
 
 dialog.kinetic-dialog[open] {
   opacity: 1;
-  transform: translateY(0);
+  transform: translateY(0) scale(1);
 }
 
 @starting-style {
   dialog.kinetic-dialog[open] {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(10px) scale(0.985);
   }
 }
 
 [popover].kinetic-popover {
   opacity: 0;
-  transform: translateY(-4px);
+  transform: translateY(-6px) scale(0.98);
+  transform-origin: top left;
   transition:
-    opacity 150ms ease-out,
-    transform 150ms ease-out,
-    display 150ms ease-out,
-    overlay 150ms ease-out;
+    opacity 200ms var(--ease-kinetic),
+    transform 200ms var(--ease-kinetic),
+    display 200ms var(--ease-kinetic),
+    overlay 200ms var(--ease-kinetic);
   transition-behavior: allow-discrete;
 }
 
 [popover].kinetic-popover:is(:popover-open, .\:popover-open) {
   opacity: 1;
-  transform: translateY(0);
+  transform: translateY(0) scale(1);
 }
 
 @starting-style {
   [popover].kinetic-popover:is(:popover-open, .\:popover-open) {
     opacity: 0;
-    transform: translateY(-4px);
+    transform: translateY(-6px) scale(0.98);
   }
 }
 

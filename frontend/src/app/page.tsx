@@ -1,11 +1,12 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import { motion } from "motion/react";
 import { Menu, PanelLeftOpen } from "lucide-react";
 import { FocusSidebar } from "@/components/layout/focus-sidebar";
-import { ModelSelector } from "@/components/layout/model-selector";
 import { DirectionalMark } from "@/components/brand/directional-mark";
 import { KineticComposer } from "@/components/composer/kinetic-composer";
+import { KINETIC_EASE, KINETIC_SPRING } from "@/lib/motion";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 
 /**
@@ -94,7 +95,6 @@ export default function FocusWorkspacePage() {
                 <PanelLeftOpen className="size-4" />
               </button>
             )}
-            <ModelSelector />
           </div>
 
           <p className="mono-label whitespace-nowrap">PRIVATE SESSION</p>
@@ -102,31 +102,53 @@ export default function FocusWorkspacePage() {
 
         {/* Center hero + Composer — exact Figma vertical cadence inside 900px viewport */}
         <section className="flex flex-1 flex-col items-center px-4 pb-16 pt-[64px] sm:pt-[120px] lg:pt-[160px]">
-          <DirectionalMark height={68} tone="vermilion" />
+          <motion.div
+            initial={{ opacity: 0, y: 10, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={{ duration: 0.36, ease: KINETIC_EASE }}
+          >
+            <DirectionalMark height={68} tone="vermilion" />
+          </motion.div>
 
-          <h1 className="mt-[31px] text-center font-sans text-[clamp(2rem,4vw,44px)] font-medium leading-[normal] tracking-[-0.04em] text-[var(--graphite)]">
+          <motion.h1
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.4, delay: 0.05, ease: KINETIC_EASE }}
+            className="mt-[31px] text-center font-sans text-[clamp(2rem,4vw,44px)] font-medium leading-[normal] tracking-[-0.04em] text-[var(--graphite)]"
+          >
             What would you like to explore?
-          </h1>
+          </motion.h1>
 
-          <div className="mt-[38px] flex w-full justify-center">
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.42, delay: 0.1, ease: KINETIC_EASE }}
+            className="mt-[38px] flex w-full justify-center"
+          >
             <KineticComposer onSend={handleSend} />
-          </div>
+          </motion.div>
 
-          <nav
+          <motion.nav
             aria-label="Quick actions"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.38, delay: 0.16, ease: KINETIC_EASE }}
             className="mt-[33px] flex flex-wrap items-center justify-center gap-x-[42px] gap-y-3 font-sans text-[15px] font-medium leading-normal tracking-[-0.01em] text-[var(--graphite)]"
           >
             {quickActions.map((action) => (
-              <button
+              <motion.button
                 key={action.label}
                 type="button"
+                whileHover={{ y: -1 }}
+                whileTap={{ scale: 0.97 }}
+                transition={KINETIC_SPRING}
                 onClick={action.onClick}
-                className="whitespace-nowrap transition-opacity hover:opacity-65"
+                className="whitespace-nowrap rounded-md transition-opacity duration-200 hover:opacity-65"
               >
                 {action.label}
-              </button>
+              </motion.button>
             ))}
-          </nav>
+          </motion.nav>
         </section>
       </main>
     </div>

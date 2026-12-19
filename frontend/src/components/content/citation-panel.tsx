@@ -2,6 +2,7 @@
 
 import { AnimatePresence, motion } from "motion/react";
 import { X } from "lucide-react";
+import { KINETIC_EASE } from "@/lib/motion";
 import type { CitationRef } from "@/lib/schemas";
 
 interface CitationPanelProps {
@@ -35,7 +36,7 @@ export function CitationPanel({ citation, onClose }: CitationPanelProps) {
             initial={{ x: 24, opacity: 0 }}
             animate={{ x: 0, opacity: 1 }}
             exit={{ x: 24, opacity: 0 }}
-            transition={{ duration: 0.18, ease: "easeOut" }}
+            transition={{ duration: 0.26, ease: KINETIC_EASE }}
             className="fixed inset-y-0 right-0 z-50 flex w-full max-w-[380px] flex-col border-l border-[var(--alloy)] bg-[var(--porcelain)] lg:static lg:z-auto lg:w-[360px] lg:shrink-0"
           >
             <div className="flex items-start justify-between border-b border-[var(--alloy)] px-6 py-5">

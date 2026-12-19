@@ -2,10 +2,11 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { motion } from "motion/react";
 import { DirectionalMark } from "@/components/brand/directional-mark";
 import { ZeoWordmark } from "@/components/brand/zeo-wordmark";
 import { KineticComposer } from "@/components/composer/kinetic-composer";
-import { ModelSelector } from "@/components/layout/model-selector";
+import { KINETIC_EASE } from "@/lib/motion";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 
 /**
@@ -53,7 +54,6 @@ export default function EditorialPage() {
           </div>
 
           <div className="flex items-center gap-[34px] font-sans text-[15px] font-medium tracking-[-0.01em] text-[var(--graphite)]">
-            <ModelSelector />
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
@@ -71,15 +71,32 @@ export default function EditorialPage() {
       {/* Main split grid: left Porcelain hero+composer, right 469px Titanium rail */}
       <main className="mx-auto grid w-full max-w-[1440px] flex-1 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_469px]">
         <section className="flex flex-col justify-center px-6 py-14 lg:pl-[82px] lg:pr-[60px] lg:py-[126px]">
-          <p className="mono-label ml-[6px] whitespace-pre">{"01    /    NEW CONVERSATION"}</p>
+          <motion.p
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.34, ease: KINETIC_EASE }}
+            className="mono-label ml-[6px] whitespace-pre"
+          >
+            {"01    /    NEW CONVERSATION"}
+          </motion.p>
 
-          <h1 className="mt-[25px] font-sans text-[clamp(3.25rem,7vw,99px)] font-medium leading-[0.99] tracking-[-0.06em] text-[var(--graphite)]">
+          <motion.h1
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.42, delay: 0.05, ease: KINETIC_EASE }}
+            className="mt-[25px] font-sans text-[clamp(3.25rem,7vw,99px)] font-medium leading-[0.99] tracking-[-0.06em] text-[var(--graphite)]"
+          >
             Intelligence
             <br />
             in motion.
-          </h1>
+          </motion.h1>
 
-          <div className="mt-[66px] ml-[4px]">
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.42, delay: 0.11, ease: KINETIC_EASE }}
+            className="mt-[66px] ml-[4px]"
+          >
             <KineticComposer
               inWell
               readOnly
@@ -88,12 +105,18 @@ export default function EditorialPage() {
               forcedAttachment="Q2 Report.pdf"
               onSend={() => router.push("/processing")}
             />
-          </div>
+          </motion.div>
         </section>
 
         {/* Right Titanium rail — node 2:187 */}
         <aside className="flex flex-col bg-[var(--titanium)] px-8 py-14 lg:pl-[57px] lg:pr-[59px] lg:pt-[77px]">
-          <DirectionalMark height={190} tone="vermilion" />
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96 }}
+            animate={{ opacity: 1, scale: 1 }}
+            transition={{ duration: 0.42, delay: 0.08, ease: KINETIC_EASE }}
+          >
+            <DirectionalMark height={190} tone="vermilion" />
+          </motion.div>
 
           <p className="mono-label mt-[122px]">RESUME</p>
 

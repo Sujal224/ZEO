@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "motion/react";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { ZeoWordmark } from "@/components/brand/zeo-wordmark";
+import { KINETIC_EASE, KINETIC_SPRING } from "@/lib/motion";
 import { cn } from "@/lib/cn";
 
 /**
@@ -60,13 +61,15 @@ export function FocusSidebar() {
 
       {/* Primary actions */}
       <div className="px-[16px]">
-        <button
+        <motion.button
           type="button"
+          whileTap={{ scale: 0.98 }}
+          transition={KINETIC_SPRING}
           onClick={handleNewChat}
-          className="flex h-[44px] w-[220px] items-center rounded-[9px] bg-[var(--titanium)] pl-[13px] text-left font-sans text-[16px] font-medium leading-normal text-[var(--graphite)] transition-colors hover:bg-[var(--alloy)]/60 whitespace-pre"
+          className="flex h-[44px] w-[220px] items-center rounded-[9px] bg-[var(--titanium)] pl-[13px] text-left font-sans text-[16px] font-medium leading-normal text-[var(--graphite)] transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-[var(--alloy)]/55 whitespace-pre"
         >
           {"＋   New chat"}
-        </button>
+        </motion.button>
       </div>
 
       <nav className="mt-[22px] flex flex-col">
@@ -76,7 +79,7 @@ export function FocusSidebar() {
             setMobileOpen(false);
             setSearchOpen(true);
           }}
-          className="flex h-[44px] items-center justify-between pl-[29px] pr-[28px] text-left font-sans text-[16px] font-normal leading-normal text-[var(--graphite)] transition-colors hover:bg-[var(--titanium)]/60"
+          className="flex h-[44px] items-center justify-between pl-[29px] pr-[28px] text-left font-sans text-[16px] font-normal leading-normal text-[var(--graphite)] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-[var(--titanium)]/60 hover:pl-[32px]"
         >
           <span>Search</span>
           <span className="mono-label whitespace-nowrap">⌘ K</span>
@@ -86,7 +89,7 @@ export function FocusSidebar() {
           href="/data-control"
           onClick={() => isMobile && setMobileOpen(false)}
           className={cn(
-            "flex h-[44px] items-center pl-[29px] font-sans text-[16px] font-normal leading-normal text-[var(--graphite)] transition-colors hover:bg-[var(--titanium)]/60",
+            "flex h-[44px] items-center pl-[29px] font-sans text-[16px] font-normal leading-normal text-[var(--graphite)] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-[var(--titanium)]/60 hover:pl-[32px]",
             pathname === "/data-control" && "font-medium"
           )}
         >
@@ -107,7 +110,7 @@ export function FocusSidebar() {
                   href={href}
                   onClick={() => isMobile && setMobileOpen(false)}
                   className={cn(
-                    "block pl-[29px] pr-4 font-sans text-[15px] font-normal leading-normal transition-colors hover:text-[var(--graphite)]",
+                    "block pl-[29px] pr-4 font-sans text-[15px] font-normal leading-normal transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:translate-x-[3px] hover:text-[var(--graphite)]",
                     active ? "font-medium text-[var(--graphite)]" : "text-[var(--slate)]"
                   )}
                 >
@@ -146,7 +149,7 @@ export function FocusSidebar() {
             initial={{ width: 0, opacity: 0 }}
             animate={{ width: 252, opacity: 1 }}
             exit={{ width: 0, opacity: 0 }}
-            transition={{ duration: 0.2, ease: "easeOut" }}
+            transition={{ duration: 0.28, ease: KINETIC_EASE }}
             className="hidden shrink-0 overflow-clip lg:block"
           >
             {sidebarContent(false)}
@@ -172,7 +175,7 @@ export function FocusSidebar() {
               initial={{ x: -252 }}
               animate={{ x: 0 }}
               exit={{ x: -252 }}
-              transition={{ duration: 0.2, ease: "easeOut" }}
+              transition={{ duration: 0.28, ease: KINETIC_EASE }}
               className="fixed inset-y-0 left-0 z-50 shadow-xl"
             >
               {sidebarContent(true)}

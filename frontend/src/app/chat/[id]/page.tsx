@@ -4,7 +4,6 @@ import { Suspense, use, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Menu, PanelLeftOpen } from "lucide-react";
 import { FocusSidebar } from "@/components/layout/focus-sidebar";
-import { ModelSelector } from "@/components/layout/model-selector";
 import { KineticComposer } from "@/components/composer/kinetic-composer";
 import { ProcessingIndicator } from "@/components/brand/processing-indicator";
 import { MarkdownRenderer } from "@/components/content/markdown-renderer";
@@ -147,7 +146,6 @@ function ChatPageInner({
                   <PanelLeftOpen className="size-4" />
                 </button>
               )}
-              <ModelSelector />
             </div>
             <p className="mono-label truncate">PRIVATE SESSION</p>
           </header>

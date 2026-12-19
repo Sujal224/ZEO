@@ -10,6 +10,14 @@ test.describe("ZEO KINETIC frontend", () => {
     await expect(page.getByTestId("kinetic-composer")).toHaveAttribute("data-state", "idle");
     await expect(page.getByText("PRIVATE SESSION")).toBeVisible();
 
+    const promptInput = page.getByLabel("Ask ZEO a question");
+    await promptInput.click();
+    const outlineStyle = await promptInput.evaluate((el) => getComputedStyle(el).outlineStyle);
+    expect(outlineStyle).toBe("none");
+    await expect(
+      page.getByTestId("kinetic-composer").getByRole("button", { name: /Model selector/i })
+    ).toBeVisible();
+
     if (testInfo.project.name === "desktop") {
       await page.screenshot({ path: "test-results/focus-desktop.png", fullPage: false });
     }
@@ -72,5 +80,36 @@ test.describe("ZEO KINETIC frontend", () => {
     if (testInfo.project.name === "desktop") {
       await page.screenshot({ path: "test-results/chat-analytics-desktop.png", fullPage: false });
     }
+  });
+
+  test("fits Data Control in one desktop screen and opens tabbed Settings UX", async ({
+    page,
+  }, testInfo) => {
+    await page.goto("/data-control");
+    await expect(page.getByRole("heading", { name: "Data Control" })).toBeVisible();
+    await expect(page.getByText("Sales.xlsx · Sales (A1:B7)").or(page.getByText("Sheet Sales · A1:B7"))).toBeVisible();
+
+    if (testInfo.project.name === "desktop") {
+      const fitsOneScreen = await page.evaluate(
+        () => document.documentElement.scrollHeight <= window.innerHeight + 2
+      );
+      expect(fitsOneScreen).toBe(true);
+      await page.screenshot({ path: "test-results/data-control-desktop.png", fullPage: false });
+    }
+
+    if (testInfo.project.name === "mobile") {
+      await page.getByRole("button", { name: "Open navigation menu" }).click();
+    }
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(page.getByRole("navigation", { name: "Settings categories" })).toBeVisible();
+    await page.getByRole("button", { name: "Models" }).click();
+    await expect(page.getByText("Default model slot")).toBeVisible();
+
+    if (testInfo.project.name === "desktop") {
+      await page.screenshot({ path: "test-results/settings-desktop.png", fullPage: false });
+    }
+
+    await page.getByRole("button", { name: "Done" }).click();
+    await expect(page.getByRole("navigation", { name: "Settings categories" })).toBeHidden();
   });
 });
