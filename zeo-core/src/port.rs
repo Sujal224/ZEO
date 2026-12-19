@@ -4,6 +4,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::EngineError;
@@ -27,12 +28,33 @@ pub trait EnginePort: Send + Sync + fmt::Debug {
     fn health(&self) -> EngineHealth;
 
     /// Execute one authorized run, respecting cancellation and returning either
-    /// collected domain events (or streaming channel in a later milestone) or a typed error.
+    /// collected domain events or a typed error.
     fn execute<'a>(
         &'a self,
         request: EngineRequest,
         cancel: CancellationToken,
     ) -> EngineFuture<'a, Result<Vec<EngineStreamEvent>, EngineError>>;
+
+    /// Execute one authorized run streaming events incrementally over a bounded channel.
+    ///
+    /// Slow consumers apply real backpressure via `tx.send().await`. Dropping the receiver
+    /// stops execution cleanly. Implementations that do not override this fall back to `execute`.
+    fn execute_stream<'a>(
+        &'a self,
+        request: EngineRequest,
+        cancel: CancellationToken,
+        tx: mpsc::Sender<EngineStreamEvent>,
+    ) -> EngineFuture<'a, Result<(), EngineError>> {
+        Box::pin(async move {
+            let events = self.execute(request, cancel).await?;
+            for event in events {
+                if tx.send(event).await.is_err() {
+                    return Err(EngineError::Cancelled);
+                }
+            }
+            Ok(())
+        })
+    }
 }
 
 /// Default Phase 03.1 implementation returned until the real ZEO intelligence engine is wired.

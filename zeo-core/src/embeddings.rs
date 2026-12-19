@@ -52,6 +52,55 @@ pub trait Embedder: Send + Sync + fmt::Debug {
         &'a self,
         texts: &'a [String],
     ) -> EmbeddingFuture<'a, Result<Vec<Vec<f32>>, EmbeddingError>>;
+
+    /// Encode a single retrieval query into a validated finite non-zero vector.
+    ///
+    /// Asymmetric models (e.g. `google/embeddinggemma-300m`) should override this
+    /// method to apply their query instruction/prompt prefix instead of reusing
+    /// document formatting.
+    fn encode_query<'a>(
+        &'a self,
+        query: &'a str,
+    ) -> EmbeddingFuture<'a, Result<Vec<f32>, EmbeddingError>> {
+        let owned = query.to_owned();
+        Box::pin(async move {
+            let batch = vec![owned];
+            let mut vectors = self.encode_documents(&batch).await?;
+            validate_embedding_batch(1, self.dimensions(), &vectors)?;
+            vectors.pop().ok_or(EmbeddingError::CountMismatch {
+                expected: 1,
+                actual: 0,
+            })
+        })
+    }
+}
+
+/// Validate a single query vector against exact dimension, finiteness, and non-zero norm.
+pub fn validate_embedding_query(
+    expected_dims: usize,
+    vector: &[f32],
+) -> Result<(), EmbeddingError> {
+    if vector.len() != expected_dims {
+        return Err(EmbeddingError::DimensionMismatch {
+            expected: expected_dims,
+            actual: vector.len(),
+        });
+    }
+    let mut norm_sq = 0.0_f64;
+    for &v in vector {
+        if !v.is_finite() {
+            return Err(EmbeddingError::InvalidVector {
+                reason: "query vector contains NaN or infinity".to_owned(),
+            });
+        }
+        norm_sq += f64::from(v) * f64::from(v);
+    }
+    if norm_sq == 0.0 {
+        return Err(EmbeddingError::InvalidVector {
+            reason: "query vector must not be zero-norm".to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// Validate an embedding batch against `Agent.md` §8 invariants.

@@ -239,6 +239,21 @@ struct SseRunContext {
     tx: mpsc::Sender<axum::body::Bytes>,
 }
 
+async fn send_event_cancellable(
+    tx: &mpsc::Sender<axum::body::Bytes>,
+    cancel: &tokio_util::sync::CancellationToken,
+    seq: &mut u64,
+    event_name: &str,
+    data: &serde_json::Value,
+) -> bool {
+    *seq += 1;
+    let frame = format_sse_event(*seq, event_name, data);
+    tokio::select! {
+        _ = cancel.cancelled() => false,
+        res = tx.send(frame) => res.is_ok(),
+    }
+}
+
 async fn send_event(
     tx: &mpsc::Sender<axum::body::Bytes>,
     seq: &mut u64,
@@ -280,215 +295,7 @@ async fn drive_sse_run(ctx: SseRunContext, engine_request: EngineRequest) {
     }
 
     let stage = stage_payload(&ctx.run_id, "executing");
-    let _ = send_event(&ctx.tx, &mut seq, "stage", &stage).await;
-
-    let mut engine_fut =
-        std::pin::pin!(ctx.state.engine.execute(engine_request, ctx.cancel.clone()));
-    let mut heartbeat = tokio::time::interval(ctx.heartbeat_every);
-    heartbeat.tick().await; // consume immediate first tick
-    let deadline_sleep = tokio::time::sleep(ctx.deadline);
-    tokio::pin!(deadline_sleep);
-
-    let outcome = loop {
-        tokio::select! {
-            res = &mut engine_fut => break Ok(res),
-            _ = ctx.cancel.cancelled() => break Err("cancelled"),
-            _ = &mut deadline_sleep => break Err("timeout"),
-            _ = heartbeat.tick() => {
-                if ctx.tx.send(format_sse_heartbeat()).await.is_err() {
-                    ctx.cancel.cancel();
-                    break Err("cancelled");
-                }
-            }
-        }
-    };
-
-    match outcome {
-        Ok(Ok(events)) => {
-            emit_engine_events_and_commit(&ctx, &mut seq, events).await;
-        }
-        Ok(Err(engine_err)) => {
-            let (code, retryable) = match engine_err {
-                EngineError::Unavailable { .. } => ("DEPENDENCY_UNAVAILABLE", true),
-                EngineError::Cancelled => ("CANCELLED_BY_USER", false),
-                EngineError::DeadlineExceeded => ("DEADLINE_EXCEEDED", true),
-                EngineError::InvalidInput { .. } => ("INVALID_REQUEST", false),
-                EngineError::BudgetExceeded => ("BUDGET_EXCEEDED", false),
-                EngineError::PolicyDenied => ("POLICY_DENIED", false),
-            };
-            let target_state = if code == "CANCELLED_BY_USER" {
-                "cancelled"
-            } else {
-                "failed"
-            };
-            // Atomic DB commit BEFORE sending terminal SSE frame (Agent.md §6).
-            let _ = runs_repo::finish_run_atomic(
-                ctx.db.pool(),
-                FinishRunParams {
-                    owner_id: ctx.owner_id,
-                    run_id: &ctx.run_id,
-                    conversation_id: &ctx.conversation_id,
-                    target_state,
-                    outcome: None,
-                    failure_code: Some(code),
-                    assistant_content: None,
-                    message_status: if target_state == "cancelled" {
-                        "cancelled"
-                    } else {
-                        "interrupted"
-                    },
-                    input_tokens: None,
-                    output_tokens: None,
-                    cost_micro_usd: None,
-                    model_alias: &ctx.model_str,
-                },
-            )
-            .await;
-
-            if target_state == "cancelled" {
-                let data = run_cancelled_payload(&ctx.run_id, "cancelled_by_user");
-                let _ = send_event(&ctx.tx, &mut seq, "run.cancelled", &data).await;
-            } else {
-                let data = run_failed_payload(&ctx.run_id, code, retryable);
-                let _ = send_event(&ctx.tx, &mut seq, "run.failed", &data).await;
-            }
-        }
-        Err("cancelled") => {
-            let _ = runs_repo::finish_run_atomic(
-                ctx.db.pool(),
-                FinishRunParams {
-                    owner_id: ctx.owner_id,
-                    run_id: &ctx.run_id,
-                    conversation_id: &ctx.conversation_id,
-                    target_state: "cancelled",
-                    outcome: None,
-                    failure_code: Some("CANCELLED_BY_USER"),
-                    assistant_content: None,
-                    message_status: "cancelled",
-                    input_tokens: None,
-                    output_tokens: None,
-                    cost_micro_usd: None,
-                    model_alias: &ctx.model_str,
-                },
-            )
-            .await;
-            let data = run_cancelled_payload(&ctx.run_id, "cancelled");
-            let _ = send_event(&ctx.tx, &mut seq, "run.cancelled", &data).await;
-        }
-        Err(_) => {
-            let _ = runs_repo::finish_run_atomic(
-                ctx.db.pool(),
-                FinishRunParams {
-                    owner_id: ctx.owner_id,
-                    run_id: &ctx.run_id,
-                    conversation_id: &ctx.conversation_id,
-                    target_state: "failed",
-                    outcome: None,
-                    failure_code: Some("DEADLINE_EXCEEDED"),
-                    assistant_content: None,
-                    message_status: "interrupted",
-                    input_tokens: None,
-                    output_tokens: None,
-                    cost_micro_usd: None,
-                    model_alias: &ctx.model_str,
-                },
-            )
-            .await;
-            let data = run_failed_payload(&ctx.run_id, "DEADLINE_EXCEEDED", true);
-            let _ = send_event(&ctx.tx, &mut seq, "run.failed", &data).await;
-        }
-    }
-
-    ctx.state.active_runs.remove(&ctx.run_id);
-}
-
-async fn emit_engine_events_and_commit(
-    ctx: &SseRunContext,
-    seq: &mut u64,
-    events: Vec<zeo_engine::EngineStreamEvent>,
-) {
-    let mut accumulated_text = String::new();
-    let mut source_refs: Vec<String> = Vec::new();
-    let mut output_tokens: Option<i64> = None;
-    let mut terminal_outcome: Option<OutcomeKind> = None;
-    let mut terminal_failure: Option<(String, bool)> = None;
-    let mut terminal_cancelled: Option<String> = None;
-
-    for ev in events {
-        if ctx.cancel.is_cancelled() {
-            terminal_cancelled = Some("cancelled_by_user".to_owned());
-            break;
-        }
-
-        match &ev.payload {
-            EngineEventPayload::RunStarted { .. } => {
-                // Backend already emitted canonical run.started frame.
-                continue;
-            }
-            EngineEventPayload::TextDelta { text } => {
-                accumulated_text.push_str(text);
-            }
-            EngineEventPayload::Citation {
-                source_ref,
-                source_id,
-                locator,
-                excerpt,
-                ..
-            } => {
-                if let Some((_, rev_id, _)) = ctx
-                    .rev_map
-                    .iter()
-                    .find(|(doc_id, _, _)| doc_id == source_id)
-                {
-                    let loc_json = serde_json::json!({ "locator": locator }).to_string();
-                    let ev_hash = sha256_hex(excerpt.as_deref().unwrap_or_default().as_bytes());
-                    let _ = runs_repo::record_run_source(
-                        ctx.db.pool(),
-                        NewRunSource {
-                            owner_id: ctx.owner_id,
-                            run_id: &ctx.run_id,
-                            source_ref,
-                            document_id: source_id,
-                            revision_id: rev_id,
-                            chunk_id: None,
-                            qdrant_point_id: None,
-                            result_id: None,
-                            locator_json: &loc_json,
-                            evidence_hash: &ev_hash,
-                        },
-                    )
-                    .await;
-                    source_refs.push(source_ref.clone());
-                }
-            }
-            EngineEventPayload::Metrics {
-                output_tokens: ot, ..
-            } => {
-                output_tokens = ot.and_then(|v| i64::try_from(v).ok());
-            }
-            EngineEventPayload::RunCompleted { outcome, .. } => {
-                terminal_outcome = Some(*outcome);
-                continue; // Delay sending until atomic DB commit finishes.
-            }
-            EngineEventPayload::RunFailed { code, retryable } => {
-                terminal_failure = Some((code.clone(), *retryable));
-                continue;
-            }
-            EngineEventPayload::RunCancelled { reason } => {
-                terminal_cancelled = Some(reason.clone());
-                continue;
-            }
-            _ => {}
-        }
-
-        let (name, data) = encode_engine_event(&ctx.run_id_typed, &ev.payload);
-        if !send_event(&ctx.tx, seq, name, &data).await {
-            terminal_cancelled = Some("client_disconnected".to_owned());
-            break;
-        }
-    }
-
-    if let Some(reason) = terminal_cancelled {
+    if !send_event_cancellable(&ctx.tx, &ctx.cancel, &mut seq, "stage", &stage).await {
         let _ = runs_repo::finish_run_atomic(
             ctx.db.pool(),
             FinishRunParams {
@@ -497,7 +304,188 @@ async fn emit_engine_events_and_commit(
                 conversation_id: &ctx.conversation_id,
                 target_state: "cancelled",
                 outcome: None,
-                failure_code: Some("CANCELLED_BY_USER"),
+                failure_code: Some("CLIENT_DISCONNECTED"),
+                assistant_content: None,
+                message_status: "cancelled",
+                input_tokens: None,
+                output_tokens: None,
+                cost_micro_usd: None,
+                model_alias: &ctx.model_str,
+            },
+        )
+        .await;
+        ctx.state.active_runs.remove(&ctx.run_id);
+        return;
+    }
+
+    let (event_tx, mut event_rx) = mpsc::channel(SSE_CHANNEL_CAPACITY);
+    let mut engine_fut = std::pin::pin!(ctx.state.engine.execute_stream(
+        engine_request,
+        ctx.cancel.clone(),
+        event_tx,
+    ));
+    let mut heartbeat = tokio::time::interval(ctx.heartbeat_every);
+    heartbeat.tick().await; // consume immediate first tick
+    let deadline_sleep = tokio::time::sleep(ctx.deadline);
+    tokio::pin!(deadline_sleep);
+
+    let mut accumulated_text = String::new();
+    let mut source_refs: Vec<String> = Vec::new();
+    let mut completed_source_refs: Option<Vec<String>> = None;
+    let mut output_tokens: Option<i64> = None;
+    let mut terminal_outcome: Option<OutcomeKind> = None;
+    let mut terminal_failure: Option<(String, bool)> = None;
+    let mut terminal_cancelled: Option<String> = None;
+    let mut engine_done = false;
+    let mut engine_err: Option<EngineError> = None;
+
+    loop {
+        tokio::select! {
+            res = &mut engine_fut, if !engine_done => {
+                engine_done = true;
+                if let Err(err) = res {
+                    engine_err = Some(err);
+                }
+            }
+            _ = ctx.cancel.cancelled() => {
+                terminal_cancelled = Some("cancelled_by_user".to_owned());
+                break;
+            }
+            _ = &mut deadline_sleep => {
+                ctx.cancel.cancel();
+                terminal_failure = Some(("DEADLINE_EXCEEDED".to_owned(), true));
+                break;
+            }
+            _ = heartbeat.tick() => {
+                let sent = tokio::select! {
+                    _ = ctx.cancel.cancelled() => false,
+                    r = ctx.tx.send(format_sse_heartbeat()) => r.is_ok(),
+                };
+                if !sent {
+                    ctx.cancel.cancel();
+                    terminal_cancelled = Some("client_disconnected".to_owned());
+                    break;
+                }
+            }
+            maybe_ev = event_rx.recv() => {
+                let Some(ev) = maybe_ev else {
+                    if engine_done {
+                        break;
+                    }
+                    continue;
+                };
+
+                match &ev.payload {
+                    EngineEventPayload::RunStarted { .. } => {
+                        // Backend already emitted canonical run.started frame.
+                        continue;
+                    }
+                    EngineEventPayload::TextDelta { text } => {
+                        accumulated_text.push_str(text);
+                    }
+                    EngineEventPayload::Citation {
+                        source_ref,
+                        source_id,
+                        locator,
+                        excerpt,
+                        ..
+                    } => {
+                        if let Some((_, rev_id, _)) = ctx
+                            .rev_map
+                            .iter()
+                            .find(|(doc_id, _, _)| doc_id == source_id)
+                        {
+                            let loc_json = serde_json::json!({ "locator": locator }).to_string();
+                            let ev_hash = sha256_hex(excerpt.as_deref().unwrap_or_default().as_bytes());
+                            let _ = runs_repo::record_run_source(
+                                ctx.db.pool(),
+                                NewRunSource {
+                                    owner_id: ctx.owner_id,
+                                    run_id: &ctx.run_id,
+                                    source_ref,
+                                    document_id: source_id,
+                                    revision_id: rev_id,
+                                    chunk_id: None,
+                                    qdrant_point_id: None,
+                                    result_id: None,
+                                    locator_json: &loc_json,
+                                    evidence_hash: &ev_hash,
+                                },
+                            )
+                            .await;
+                            source_refs.push(source_ref.clone());
+                        }
+                    }
+                    EngineEventPayload::Metrics {
+                        output_tokens: ot, ..
+                    } => {
+                        output_tokens = ot.and_then(|v| i64::try_from(v).ok());
+                    }
+                    EngineEventPayload::RunCompleted {
+                        outcome,
+                        source_refs: refs,
+                        ..
+                    } => {
+                        terminal_outcome = Some(*outcome);
+                        completed_source_refs = Some(refs.clone());
+                        continue; // Hold until atomic DB commit finishes.
+                    }
+                    EngineEventPayload::RunFailed { code, retryable } => {
+                        terminal_failure = Some((code.clone(), *retryable));
+                        continue;
+                    }
+                    EngineEventPayload::RunCancelled { reason } => {
+                        terminal_cancelled = Some(reason.clone());
+                        continue;
+                    }
+                    _ => {}
+                }
+
+                let (name, data) = encode_engine_event(&ctx.run_id_typed, &ev.payload);
+                if !send_event_cancellable(&ctx.tx, &ctx.cancel, &mut seq, name, &data).await {
+                    ctx.cancel.cancel();
+                    terminal_cancelled = Some("client_disconnected".to_owned());
+                    break;
+                }
+            }
+        }
+    }
+
+    if terminal_cancelled.is_none()
+        && terminal_failure.is_none()
+        && let Some(err) = engine_err
+    {
+        let (code, retryable) = match err {
+            EngineError::Unavailable { .. } => ("DEPENDENCY_UNAVAILABLE", true),
+            EngineError::Cancelled => ("CANCELLED_BY_USER", false),
+            EngineError::DeadlineExceeded => ("DEADLINE_EXCEEDED", true),
+            EngineError::InvalidInput { .. } => ("INVALID_REQUEST", false),
+            EngineError::BudgetExceeded => ("BUDGET_EXCEEDED", false),
+            EngineError::PolicyDenied => ("POLICY_DENIED", false),
+        };
+        if code == "CANCELLED_BY_USER" {
+            terminal_cancelled = Some("cancelled_by_user".to_owned());
+        } else {
+            terminal_failure = Some((code.to_owned(), retryable));
+        }
+    }
+
+    // Atomic DB commit BEFORE sending terminal SSE frame (Agent.md §6).
+    if let Some(reason) = terminal_cancelled {
+        let failure_code = if reason == "client_disconnected" {
+            "CLIENT_DISCONNECTED"
+        } else {
+            "CANCELLED_BY_USER"
+        };
+        let _ = runs_repo::finish_run_atomic(
+            ctx.db.pool(),
+            FinishRunParams {
+                owner_id: ctx.owner_id,
+                run_id: &ctx.run_id,
+                conversation_id: &ctx.conversation_id,
+                target_state: "cancelled",
+                outcome: None,
+                failure_code: Some(failure_code),
                 assistant_content: None,
                 message_status: "cancelled",
                 input_tokens: None,
@@ -508,7 +496,7 @@ async fn emit_engine_events_and_commit(
         )
         .await;
         let data = run_cancelled_payload(&ctx.run_id, &reason);
-        let _ = send_event(&ctx.tx, seq, "run.cancelled", &data).await;
+        let _ = send_event(&ctx.tx, &mut seq, "run.cancelled", &data).await;
     } else if let Some((code, retryable)) = terminal_failure {
         let _ = runs_repo::finish_run_atomic(
             ctx.db.pool(),
@@ -529,7 +517,7 @@ async fn emit_engine_events_and_commit(
         )
         .await;
         let data = run_failed_payload(&ctx.run_id, &code, retryable);
-        let _ = send_event(&ctx.tx, seq, "run.failed", &data).await;
+        let _ = send_event(&ctx.tx, &mut seq, "run.failed", &data).await;
     } else {
         let outcome = terminal_outcome.unwrap_or(OutcomeKind::Answer);
         let outcome_str = enum_snake_case(&outcome);
@@ -555,20 +543,23 @@ async fn emit_engine_events_and_commit(
         match finish {
             Ok(done) if done.applied => {
                 let message_id = done.message_id.unwrap_or_default();
+                let final_refs = completed_source_refs.unwrap_or(source_refs);
                 let data =
-                    run_completed_payload(&ctx.run_id, &outcome_str, &message_id, &source_refs);
-                let _ = send_event(&ctx.tx, seq, "run.completed", &data).await;
+                    run_completed_payload(&ctx.run_id, &outcome_str, &message_id, &final_refs);
+                let _ = send_event(&ctx.tx, &mut seq, "run.completed", &data).await;
             }
             Ok(done) if done.state == "cancelled" => {
                 let data = run_cancelled_payload(&ctx.run_id, "cancelled");
-                let _ = send_event(&ctx.tx, seq, "run.cancelled", &data).await;
+                let _ = send_event(&ctx.tx, &mut seq, "run.cancelled", &data).await;
             }
             _ => {
                 let data = run_failed_payload(&ctx.run_id, "INTERNAL_ERROR", false);
-                let _ = send_event(&ctx.tx, seq, "run.failed", &data).await;
+                let _ = send_event(&ctx.tx, &mut seq, "run.failed", &data).await;
             }
         }
     }
+
+    ctx.state.active_runs.remove(&ctx.run_id);
 }
 
 fn validate_chat_request(
