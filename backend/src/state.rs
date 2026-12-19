@@ -3,12 +3,11 @@
 use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
-use zeo_engine::EnginePort;
+use zeo_engine::{Embedder, EnginePort, UnconfiguredEmbedder};
 
 use crate::blob_store::{BlobStatus, BlobStore, UnconfiguredBlobStore};
 use crate::config::AppConfig;
 use crate::db::Database;
-use crate::embeddings::{Embedder, UnconfiguredEmbedder};
 use crate::knowledge::{KnowledgeStatus, KnowledgeStore, UnconfiguredKnowledgeStore};
 use crate::streaming::ActiveRuns;
 

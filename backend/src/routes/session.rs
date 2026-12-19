@@ -74,7 +74,7 @@ pub async fn get_session(
             knowledge_qdrant: knowledge_ready,
             engine_ready,
             document_upload: blobs_ready && state.db.is_some(),
-            analytics_execution: false,
+            analytics_execution: blobs_ready && state.db.is_some(),
             image_generation: false,
         },
     }))

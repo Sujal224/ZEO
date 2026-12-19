@@ -332,6 +332,55 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /api/v1/analytics/query:
+    post:
+      summary: Validate and execute a typed analytics plan read-only against a sealed snapshot
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dataset_id, revision, sheet_id]
+              properties:
+                dataset_id:
+                  type: string
+                revision:
+                  type: integer
+                  minimum: 1
+                sheet_id:
+                  type: string
+                dimensions:
+                  type: array
+                measures:
+                  type: array
+                filters:
+                  type: array
+                order:
+                  type: array
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 1000
+                allow_cached_formulas:
+                  type: boolean
+                  default: false
+      responses:
+        "200":
+          description: Typed deterministic AnalyticsResult with plan_hash and compiler_version
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/CsrfFailed"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
   /api/v1/chat:
     post:
       summary: Start or idempotently replay a chat run (SSE stream or JSON status)
