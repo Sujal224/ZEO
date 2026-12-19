@@ -1,0 +1,539 @@
+openapi: 3.1.0
+info:
+  title: ZEO Backend Control-Plane API
+  version: 0.3.3
+  description: >
+    Versioned HTTP and Server-Sent Events (SSE) contract for ZEO (Agent.md Section 6).
+    Qdrant is the primary knowledge and retrieval store; SQLite is the lightweight
+    operational database for ownership, sessions, revisions, jobs, conversations,
+    runs, citations, and audit logs.
+servers:
+  - url: /
+    description: Same-origin deployment behind the OIDC-terminating edge proxy
+
+security:
+  - sessionCookie: []
+
+paths:
+  /health:
+    get:
+      summary: Process liveness probe
+      security: []
+      responses:
+        "200":
+          description: Process is alive
+
+  /ready:
+    get:
+      summary: Live readiness probe (config, SQLite, Qdrant, engine)
+      security: []
+      responses:
+        "200":
+          description: All required subsystems report ready
+        "503":
+          description: One or more required subsystems are not configured or unavailable
+
+  /api/v1/openapi.yaml:
+    get:
+      summary: Retrieve this canonical OpenAPI 3.1 specification
+      security: []
+      responses:
+        "200":
+          description: OpenAPI YAML document
+          content:
+            application/yaml:
+              schema:
+                type: string
+
+  /api/v1/session:
+    get:
+      summary: Return authenticated owner, stable CSRF token, and honest feature flags
+      responses:
+        "200":
+          description: Active session info
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/session/establish:
+    post:
+      summary: Establish a server-side session from an HMAC-verified edge assertion
+      description: Disabled (503 DEPENDENCY_UNAVAILABLE) unless ZEO_EDGE_ASSERTION_SECRET is set.
+      security: []
+      parameters:
+        - name: X-ZEO-Edge-Signature
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subject, display_name, timestamp]
+              properties:
+                subject:
+                  type: string
+                display_name:
+                  type: string
+                timestamp:
+                  type: integer
+                  format: int64
+      responses:
+        "201":
+          description: Session created and HttpOnly zeo_session cookie set
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /api/v1/session/logout:
+    post:
+      summary: Revoke active session and clear zeo_session cookie
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "204":
+          description: Session revoked
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/CsrfFailed"
+
+  /api/v1/models:
+    get:
+      summary: List provider-neutral model slots and honest engine health (no secrets)
+      responses:
+        "200":
+          description: Available model slots
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/documents:
+    get:
+      summary: List active owner-scoped documents (cursor paginated)
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+        - name: state
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Paginated document list
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      summary: Upload document (Phase 03.4 ingestion worker; currently returns 503)
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/CsrfFailed"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /api/v1/documents/{id}:
+    delete:
+      summary: Tombstone document, cancel dependent active runs, and purge Qdrant vectors
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "202":
+          description: Document tombstoned (idempotent for repeated authorized deletes)
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/CsrfFailed"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/documents/{id}/status:
+    get:
+      summary: Return import stage, page/row count, Qdrant collection and vector count
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          description: Document status
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/documents/{id}/schema:
+    get:
+      summary: Return dataset sheet schemas for the active document revision
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          description: Dataset schema previews
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/v1/documents/{id}/reindex:
+    post:
+      summary: Request document reindex (Phase 03.4 ingestion worker; currently returns 503)
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /api/v1/conversations:
+    post:
+      summary: Create a new owner-scoped conversation
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                  maxLength: 200
+      responses:
+        "201":
+          description: Conversation created
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/CsrfFailed"
+    get:
+      summary: List owner-scoped conversations (cursor paginated)
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Paginated conversation summaries
+
+  /api/v1/conversations/{id}:
+    get:
+      summary: Retrieve an owner-scoped conversation and paged messages
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Conversation detail with paged messages
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      summary: Delete an owner-scoped conversation and cascade its history
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "204":
+          description: Deleted
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/chat:
+    post:
+      summary: Start or idempotently replay a chat run (SSE stream or JSON status)
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 8
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatRequest"
+      responses:
+        "200":
+          description: >
+            text/event-stream for a new run (v=1 versioned events with monotonic id),
+            or application/json for an idempotent replay matching an existing run.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdempotentRunResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/CsrfFailed"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/v1/runs/{id}:
+    get:
+      summary: Retrieve run state, committed answer, usage, and citation refs
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          description: Run details
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/runs/{id}/cancel:
+    post:
+      summary: Cancel an active run (202 if stopping, 200 if already terminal)
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: Run was already in a terminal state
+        "202":
+          description: Run cancellation applied
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/runs/{id}/sources/{ref}:
+    get:
+      summary: Retrieve run-scoped citation metadata or unavailable marker
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - name: ref
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Source citation metadata (or unavailable=true if deleted)
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/runs/{id}/results/{result}:
+    get:
+      summary: Retrieve owner-scoped run result metadata
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - name: result
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Result metadata
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/assets/{id}:
+    get:
+      summary: Authorize and serve an owner-scoped asset (503 until blob store lands)
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /api/v1/metrics:
+    get:
+      summary: Return owner-scoped aggregate counts and token totals (no private content)
+      responses:
+        "200":
+          description: Aggregate metrics
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: zeo_session
+
+  parameters:
+    CsrfToken:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      schema:
+        type: string
+    ResourceId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      schema:
+        type: string
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+
+  responses:
+    BadRequest:
+      description: Invalid request input
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Unauthorized:
+      description: Authentication required
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    CsrfFailed:
+      description: CSRF or Origin validation failed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    NotFound:
+      description: Resource not found or owned by another principal
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Conflict:
+      description: Idempotency conflict, unready source, or stale revision
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Unavailable:
+      description: Required dependency or worker is unavailable
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, retryable, request_id]
+          properties:
+            code:
+              type: string
+              enum:
+                - INVALID_REQUEST
+                - AUTH_REQUIRED
+                - CSRF_FAILED
+                - NOT_FOUND
+                - SOURCE_NOT_READY
+                - KEY_CONFLICT
+                - STALE_REVISION
+                - PAYLOAD_TOO_LARGE
+                - INVALID_PROVIDER_OUTPUT
+                - DEADLINE_EXCEEDED
+                - DEPENDENCY_UNAVAILABLE
+                - INTERNAL_ERROR
+            retryable:
+              type: boolean
+            request_id:
+              type: string
+
+    SessionResponse:
+      type: object
+      required: [owner_id, display_name, csrf_token, features]
+      properties:
+        owner_id:
+          type: string
+        display_name:
+          type: string
+        csrf_token:
+          type: string
+        features:
+          type: object
+          required:
+            - knowledge_qdrant
+            - engine_ready
+            - document_upload
+            - analytics_execution
+            - image_generation
+          properties:
+            knowledge_qdrant:
+              type: boolean
+            engine_ready:
+              type: boolean
+            document_upload:
+              type: boolean
+            analytics_execution:
+              type: boolean
+            image_generation:
+              type: boolean
+
+    ChatRequest:
+      type: object
+      required: [conversation_id, message, mode]
+      properties:
+        conversation_id:
+          type: string
+        message:
+          type: string
+          minLength: 1
+          maxLength: 16000
+        mode:
+          type: string
+          enum: [auto, chat, documents, analytics, mixed, image]
+        source_ids:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+        model:
+          type: string
+          enum: [auto, primary, alternate]
+          default: primary
+        allow_fallback:
+          type: boolean
+          default: false
+        output:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum: [text, citations, table, chart, image]
+
+    IdempotentRunResponse:
+      type: object
+      required: [run_id, state, status_url]
+      properties:
+        run_id:
+          type: string
+        state:
+          type: string
+        status_url:
+          type: string
