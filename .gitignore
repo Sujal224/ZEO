@@ -16,3 +16,6 @@
 # OS / editor artifacts
 .DS_Store
 Thumbs.db
+
+# Local design guide (kept local only)
+Agent.md
