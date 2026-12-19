@@ -1,0 +1,7 @@
+# Verified locally with rustc 1.97.1 (8bab26f4f 2026-07-14) on x86_64-pc-windows-msvc.
+# Kept on `stable` channel name so offline/sandboxed shells use the installed stable toolchain
+# without triggering a rustup download for the versioned channel alias.
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

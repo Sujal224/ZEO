@@ -1,0 +1,276 @@
+//! Strongly typed, validated application configuration.
+
+use std::fmt;
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
+
+use thiserror::Error;
+use validator::Validate;
+use zeo_security::Redacted;
+
+const DEFAULT_BIND_HOST: &str = "127.0.0.1";
+const DEFAULT_BIND_PORT: u16 = 8080;
+const DEFAULT_LOG_LEVEL: &str = "info,zeo_backend=debug,tower_http=info";
+const DEFAULT_BODY_LIMIT_BYTES: usize = 1_048_576; // 1 MiB for control-plane JSON
+const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 30;
+const DEFAULT_SHUTDOWN_TIMEOUT_SECS: u64 = 15;
+
+/// Deployment environment classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppEnv {
+    Development,
+    Test,
+    Production,
+}
+
+impl AppEnv {
+    fn parse(raw: &str) -> Result<Self, ConfigError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "development" | "dev" => Ok(Self::Development),
+            "test" => Ok(Self::Test),
+            "production" | "prod" => Ok(Self::Production),
+            other => Err(ConfigError::InvalidValue {
+                key: "ZEO_ENV",
+                reason: format!(
+                    "unsupported value '{other}' (expected development|test|production)"
+                ),
+            }),
+        }
+    }
+}
+
+/// Structured log output mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFormat {
+    Pretty,
+    Json,
+}
+
+impl LogFormat {
+    fn parse(raw: &str) -> Result<Self, ConfigError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "pretty" | "compact" | "text" => Ok(Self::Pretty),
+            "json" => Ok(Self::Json),
+            other => Err(ConfigError::InvalidValue {
+                key: "ZEO_LOG_FORMAT",
+                reason: format!("unsupported value '{other}' (expected pretty|json)"),
+            }),
+        }
+    }
+}
+
+/// Configuration loading and validation failures.
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("invalid value for {key}: {reason}")]
+    InvalidValue { key: &'static str, reason: String },
+
+    #[error("configuration validation failed: {0}")]
+    Validation(#[from] validator::ValidationErrors),
+}
+
+/// Validated backend configuration. Sensitive values are wrapped in `Redacted`.
+#[derive(Clone, Validate)]
+pub struct AppConfig {
+    pub env: AppEnv,
+    pub bind_host: IpAddr,
+    #[validate(range(min = 1, max = 65535))]
+    pub bind_port: u16,
+    #[validate(length(min = 1, max = 256))]
+    pub log_level: String,
+    pub log_format: LogFormat,
+    #[validate(range(min = 1_024, max = 33_554_432))]
+    pub request_body_limit_bytes: usize,
+    #[validate(range(min = 1, max = 300))]
+    pub request_timeout_secs: u64,
+    #[validate(range(min = 1, max = 120))]
+    pub shutdown_timeout_secs: u64,
+    pub public_origin: Option<String>,
+    pub database_url: Option<Redacted<String>>,
+    pub readiness_require_database: bool,
+    pub readiness_require_engine: bool,
+}
+
+impl fmt::Debug for AppConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AppConfig")
+            .field("env", &self.env)
+            .field("bind_host", &self.bind_host)
+            .field("bind_port", &self.bind_port)
+            .field("log_level", &self.log_level)
+            .field("log_format", &self.log_format)
+            .field("request_body_limit_bytes", &self.request_body_limit_bytes)
+            .field("request_timeout_secs", &self.request_timeout_secs)
+            .field("shutdown_timeout_secs", &self.shutdown_timeout_secs)
+            .field("public_origin", &self.public_origin)
+            .field("database_url", &self.database_url)
+            .field(
+                "readiness_require_database",
+                &self.readiness_require_database,
+            )
+            .field("readiness_require_engine", &self.readiness_require_engine)
+            .finish()
+    }
+}
+
+impl AppConfig {
+    /// Load and validate configuration from process environment variables.
+    pub fn from_env() -> Result<Self, ConfigError> {
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+
+    /// Pure configuration loader accepting an arbitrary lookup closure for safe testing.
+    pub fn from_lookup<F>(lookup: F) -> Result<Self, ConfigError>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let env = match non_empty(&lookup, "ZEO_ENV") {
+            Some(v) => AppEnv::parse(&v)?,
+            None => AppEnv::Development,
+        };
+
+        let bind_host_raw =
+            non_empty(&lookup, "ZEO_BIND_HOST").unwrap_or_else(|| DEFAULT_BIND_HOST.to_owned());
+        let bind_host: IpAddr = bind_host_raw
+            .parse()
+            .map_err(|_| ConfigError::InvalidValue {
+                key: "ZEO_BIND_HOST",
+                reason: "must be a valid IPv4 or IPv6 address".to_owned(),
+            })?;
+
+        let bind_port = parse_num(&lookup, "ZEO_BIND_PORT", DEFAULT_BIND_PORT)?;
+        let log_level =
+            non_empty(&lookup, "ZEO_LOG_LEVEL").unwrap_or_else(|| DEFAULT_LOG_LEVEL.to_owned());
+
+        let log_format = match non_empty(&lookup, "ZEO_LOG_FORMAT") {
+            Some(v) => LogFormat::parse(&v)?,
+            None => {
+                if env == AppEnv::Production {
+                    LogFormat::Json
+                } else {
+                    LogFormat::Pretty
+                }
+            }
+        };
+
+        let request_body_limit_bytes = parse_num(
+            &lookup,
+            "ZEO_REQUEST_BODY_LIMIT_BYTES",
+            DEFAULT_BODY_LIMIT_BYTES,
+        )?;
+        let request_timeout_secs = parse_num(
+            &lookup,
+            "ZEO_REQUEST_TIMEOUT_SECS",
+            DEFAULT_REQUEST_TIMEOUT_SECS,
+        )?;
+        let shutdown_timeout_secs = parse_num(
+            &lookup,
+            "ZEO_SHUTDOWN_TIMEOUT_SECS",
+            DEFAULT_SHUTDOWN_TIMEOUT_SECS,
+        )?;
+
+        let public_origin =
+            non_empty(&lookup, "PUBLIC_ORIGIN").or_else(|| non_empty(&lookup, "ZEO_PUBLIC_ORIGIN"));
+        let database_url = non_empty(&lookup, "DATABASE_URL")
+            .or_else(|| non_empty(&lookup, "ZEO_DATABASE_URL"))
+            .map(Redacted::new);
+
+        let readiness_require_database =
+            parse_bool(&lookup, "ZEO_READINESS_REQUIRE_DATABASE", true)?;
+        let readiness_require_engine = parse_bool(&lookup, "ZEO_READINESS_REQUIRE_ENGINE", true)?;
+
+        let config = Self {
+            env,
+            bind_host,
+            bind_port,
+            log_level,
+            log_format,
+            request_body_limit_bytes,
+            request_timeout_secs,
+            shutdown_timeout_secs,
+            public_origin,
+            database_url,
+            readiness_require_database,
+            readiness_require_engine,
+        };
+
+        config.validate()?;
+        config.validate_cross_field_rules()?;
+        Ok(config)
+    }
+
+    /// Socket address to bind the Axum TCP listener on.
+    #[must_use]
+    pub fn socket_addr(&self) -> SocketAddr {
+        SocketAddr::new(self.bind_host, self.bind_port)
+    }
+
+    /// Request timeout as a `Duration`.
+    #[must_use]
+    pub fn request_timeout(&self) -> Duration {
+        Duration::from_secs(self.request_timeout_secs)
+    }
+
+    /// Graceful shutdown drain timeout as a `Duration`.
+    #[must_use]
+    pub fn shutdown_timeout(&self) -> Duration {
+        Duration::from_secs(self.shutdown_timeout_secs)
+    }
+
+    fn validate_cross_field_rules(&self) -> Result<(), ConfigError> {
+        if let Some(origin) = &self.public_origin {
+            let valid_scheme = origin.starts_with("https://")
+                || (self.env != AppEnv::Production && origin.starts_with("http://"));
+            if !valid_scheme {
+                return Err(ConfigError::InvalidValue {
+                    key: "PUBLIC_ORIGIN",
+                    reason: "PUBLIC_ORIGIN must use https:// (http:// is allowed only outside production)".to_owned(),
+                });
+            }
+        } else if self.env == AppEnv::Production {
+            return Err(ConfigError::InvalidValue {
+                key: "PUBLIC_ORIGIN",
+                reason: "PUBLIC_ORIGIN is required when ZEO_ENV=production".to_owned(),
+            });
+        }
+        Ok(())
+    }
+}
+
+fn non_empty<F: Fn(&str) -> Option<String>>(lookup: &F, key: &str) -> Option<String> {
+    lookup(key)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+fn parse_num<T, F>(lookup: &F, key: &'static str, default: T) -> Result<T, ConfigError>
+where
+    T: std::str::FromStr,
+    F: Fn(&str) -> Option<String>,
+{
+    match non_empty(lookup, key) {
+        Some(raw) => raw.parse::<T>().map_err(|_| ConfigError::InvalidValue {
+            key,
+            reason: format!("could not parse numeric value '{raw}'"),
+        }),
+        None => Ok(default),
+    }
+}
+
+fn parse_bool<F: Fn(&str) -> Option<String>>(
+    lookup: &F,
+    key: &'static str,
+    default: bool,
+) -> Result<bool, ConfigError> {
+    match non_empty(lookup, key) {
+        Some(raw) => match raw.to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" => Ok(true),
+            "false" | "0" | "no" => Ok(false),
+            _ => Err(ConfigError::InvalidValue {
+                key,
+                reason: format!("expected true|false, got '{raw}'"),
+            }),
+        },
+        None => Ok(default),
+    }
+}

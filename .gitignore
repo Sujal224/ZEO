@@ -1,0 +1,18 @@
+# Rust build outputs
+/target/
+**/*.rs.bk
+
+# Local environment & secrets (never commit real secrets)
+.env
+.env.*
+!.env.example
+
+# Local SQLite databases and scratch artifacts
+*.db
+*.db-wal
+*.db-shm
+/data/
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
