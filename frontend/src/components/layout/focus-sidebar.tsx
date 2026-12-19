@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "motion/react";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { ZeoWordmark } from "@/components/brand/zeo-wordmark";
+import { useConversationsQuery, useSessionQuery } from "@/hooks/use-zeo-api";
 import { KINETIC_EASE, KINETIC_SPRING } from "@/lib/motion";
 import { cn } from "@/lib/cn";
 
@@ -24,7 +25,20 @@ export function FocusSidebar() {
   const setDraft = useWorkspaceStore((s) => s.setDraft);
   const clearAttachments = useWorkspaceStore((s) => s.clearAttachments);
   const setComposerState = useWorkspaceStore((s) => s.setComposerState);
-  const conversations = useWorkspaceStore((s) => s.conversations);
+  const localConversations = useWorkspaceStore((s) => s.conversations);
+
+  const sessionQuery = useSessionQuery();
+  const conversationsQuery = useConversationsQuery(sessionQuery.isLive);
+  const displayConversations =
+    sessionQuery.isLive && conversationsQuery.data
+      ? conversationsQuery.data.items.map((item) => ({
+          id: item.id,
+          title: item.title?.trim() || "Untitled conversation",
+        }))
+      : localConversations.map((item) => ({
+          id: item.id,
+          title: item.title,
+        }));
 
   const handleNewChat = () => {
     setDraft("");
@@ -101,7 +115,7 @@ export function FocusSidebar() {
       <div className="mt-[51px] flex-1 overflow-y-auto px-0 scrollable-region">
         <p className="mono-label mb-[23px] pl-[29px]">RECENT</p>
         <ul className="grid gap-[22px]">
-          {conversations.map((item) => {
+          {displayConversations.map((item) => {
             const href = `/chat/${item.id}`;
             const active = pathname === href;
             return (
@@ -110,7 +124,7 @@ export function FocusSidebar() {
                   href={href}
                   onClick={() => isMobile && setMobileOpen(false)}
                   className={cn(
-                    "block pl-[29px] pr-4 font-sans text-[15px] font-normal leading-normal transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:translate-x-[3px] hover:text-[var(--graphite)]",
+                    "block truncate pl-[29px] pr-4 font-sans text-[15px] font-normal leading-normal transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:translate-x-[3px] hover:text-[var(--graphite)]",
                     active ? "font-medium text-[var(--graphite)]" : "text-[var(--slate)]"
                   )}
                 >
@@ -119,6 +133,11 @@ export function FocusSidebar() {
               </li>
             );
           })}
+          {sessionQuery.isLive && displayConversations.length === 0 && (
+            <li className="pl-[29px] pr-4 font-sans text-[13px] text-[var(--slate)]">
+              No conversations yet.
+            </li>
+          )}
         </ul>
       </div>
 

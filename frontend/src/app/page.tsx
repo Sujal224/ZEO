@@ -1,11 +1,17 @@
 "use client";
 
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { motion } from "motion/react";
 import { Menu, PanelLeftOpen } from "lucide-react";
 import { FocusSidebar } from "@/components/layout/focus-sidebar";
 import { DirectionalMark } from "@/components/brand/directional-mark";
 import { KineticComposer } from "@/components/composer/kinetic-composer";
+import {
+  useCreateConversationMutation,
+  useSessionQuery,
+  useUploadDocumentMutation,
+} from "@/hooks/use-zeo-api";
 import { KINETIC_EASE, KINETIC_SPRING } from "@/lib/motion";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 
@@ -15,6 +21,7 @@ import { useWorkspaceStore } from "@/stores/workspace-store";
  */
 export default function FocusWorkspacePage() {
   const router = useRouter();
+  const [dispatchError, setDispatchError] = useState<string | null>(null);
   const sidebarCollapsed = useWorkspaceStore((s) => s.sidebarCollapsed);
   const toggleSidebar = useWorkspaceStore((s) => s.toggleSidebar);
   const setMobileSidebarOpen = useWorkspaceStore((s) => s.setMobileSidebarOpen);
@@ -23,20 +30,64 @@ export default function FocusWorkspacePage() {
   const addAttachment = useWorkspaceStore((s) => s.addAttachment);
   const addConversation = useWorkspaceStore((s) => s.addConversation);
   const clearAttachments = useWorkspaceStore((s) => s.clearAttachments);
+  const setComposerState = useWorkspaceStore((s) => s.setComposerState);
   const mode = useWorkspaceStore((s) => s.mode);
+  const model = useWorkspaceStore((s) => s.model);
 
-  const handleSend = ({ prompt, attachments }: { prompt: string; attachments: string[] }) => {
+  const sessionQuery = useSessionQuery();
+  const createConv = useCreateConversationMutation();
+  const uploadDoc = useUploadDocumentMutation();
+
+  const handleSend = async ({ prompt, attachments }: { prompt: string; attachments: string[] }) => {
+    setDispatchError(null);
+    const trimmed = prompt.trim() || "Analyze attached source.";
+    const title = trimmed.length > 48 ? `${trimmed.slice(0, 48)}…` : trimmed;
+    const currentAttachments = useWorkspaceStore.getState().attachments;
+
+    if (sessionQuery.isLive) {
+      setComposerState("processing");
+      try {
+        const uploadedIds: string[] = [];
+        for (const att of currentAttachments) {
+          if (att.file) {
+            const uploaded = await uploadDoc.mutateAsync(att.file);
+            uploadedIds.push(uploaded.document_id);
+          } else if (att.id && !att.id.startsWith("att_")) {
+            uploadedIds.push(att.id);
+          }
+        }
+
+        const created = await createConv.mutateAsync(title);
+        const params = new URLSearchParams({
+          q: trimmed,
+          mode: uploadedIds.length > 0 && mode === "auto" ? "documents" : mode,
+          model,
+        });
+        if (uploadedIds.length > 0) {
+          params.set("srcIds", uploadedIds.join(","));
+        }
+        setDraft("");
+        clearAttachments();
+        setComposerState("idle");
+        router.push(`/chat/${created.id}?${params.toString()}`);
+        return;
+      } catch (err) {
+        setComposerState("attached");
+        setDispatchError(err instanceof Error ? err.message : "Failed to start live session.");
+        return;
+      }
+    }
+
     const id = `conv-${Date.now()}`;
-    const title = prompt.length > 28 ? `${prompt.slice(0, 28)}…` : prompt || "New conversation";
     addConversation({
       id,
       index: "00",
-      title,
+      title: trimmed.length > 28 ? `${trimmed.slice(0, 28)}…` : trimmed,
       sourceLabel: attachments[0] ?? "General chat",
       lastOpened: "Just now",
       mode,
     });
-    const encodedPrompt = encodeURIComponent(prompt || "Analyze attached source.");
+    const encodedPrompt = encodeURIComponent(trimmed);
     const encodedSource = encodeURIComponent(attachments[0] ?? "");
     setDraft("");
     clearAttachments();
@@ -48,7 +99,9 @@ export default function FocusWorkspacePage() {
       label: "Analyze a document",
       onClick: () => {
         setMode("documents");
-        addAttachment({ id: "doc_policy", name: "Policy.pdf", revision: 3 });
+        if (!sessionQuery.isLive) {
+          addAttachment({ id: "doc_policy", name: "Policy.pdf", revision: 3 });
+        }
         setDraft("What is the return window for unopened items?");
       },
     },
@@ -56,7 +109,9 @@ export default function FocusWorkspacePage() {
       label: "Explore data",
       onClick: () => {
         setMode("analytics");
-        addAttachment({ id: "ds_sales", name: "Sales.xlsx", revision: 1 });
+        if (!sessionQuery.isLive) {
+          addAttachment({ id: "ds_sales", name: "Sales.xlsx", revision: 1 });
+        }
         setDraft("Chart revenue by calendar quarter for 2026.");
       },
     },
@@ -97,7 +152,9 @@ export default function FocusWorkspacePage() {
             )}
           </div>
 
-          <p className="mono-label whitespace-nowrap">PRIVATE SESSION</p>
+          <p className="mono-label whitespace-nowrap">
+            {sessionQuery.isLive ? "PRIVATE SESSION · LIVE" : "PRIVATE SESSION"}
+          </p>
         </header>
 
         {/* Center hero + Composer — exact Figma vertical cadence inside 900px viewport */}
@@ -123,9 +180,12 @@ export default function FocusWorkspacePage() {
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.42, delay: 0.1, ease: KINETIC_EASE }}
-            className="mt-[38px] flex w-full justify-center"
+            className="mt-[38px] flex w-full flex-col items-center gap-2"
           >
-            <KineticComposer onSend={handleSend} />
+            <KineticComposer onSend={(payload) => void handleSend(payload)} />
+            {dispatchError && (
+              <p className="font-mono text-[12px] text-[var(--vermilion)]">{dispatchError}</p>
+            )}
           </motion.div>
 
           <motion.nav
