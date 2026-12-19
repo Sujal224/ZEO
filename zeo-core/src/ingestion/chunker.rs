@@ -69,8 +69,76 @@ pub fn normalize_text(raw: &str) -> String {
     out_lines.join("\n")
 }
 
+const MAX_CHUNK_CHARS: usize = 1_200;
+const MAX_EST_SUBWORD_TOKENS: usize = 360;
+
+/// Conservative WordPiece/BPE token estimator guarding 512-token embedding models
+/// (splits punctuation symbols and counts digits/long identifiers conservatively).
+fn estimate_subword_tokens(token: &str) -> usize {
+    let mut est = 0usize;
+    let mut alpha_run = 0usize;
+    let mut digit_run = 0usize;
+
+    let flush_runs = |est: &mut usize, alpha_run: &mut usize, digit_run: &mut usize| {
+        if *alpha_run > 0 {
+            *est += (*alpha_run).div_ceil(4);
+            *alpha_run = 0;
+        }
+        if *digit_run > 0 {
+            *est += (*digit_run).div_ceil(2);
+            *digit_run = 0;
+        }
+    };
+
+    for ch in token.chars() {
+        if ch.is_ascii_alphabetic() {
+            if digit_run > 0 {
+                est += digit_run.div_ceil(2);
+                digit_run = 0;
+            }
+            alpha_run += 1;
+        } else if ch.is_ascii_digit() {
+            if alpha_run > 0 {
+                est += alpha_run.div_ceil(4);
+                alpha_run = 0;
+            }
+            digit_run += 1;
+        } else {
+            flush_runs(&mut est, &mut alpha_run, &mut digit_run);
+            // Punctuation, symbols, and non-ASCII characters frequently become standalone tokens.
+            est += 1;
+        }
+    }
+    flush_runs(&mut est, &mut alpha_run, &mut digit_run);
+    est.max(1)
+}
+
+/// Split an unusually long whitespace-free token cleanly along UTF-8 boundaries.
+fn split_oversized_token(token: &str) -> Vec<&str> {
+    if token.len() <= MAX_CHUNK_CHARS {
+        return vec![token];
+    }
+    let mut pieces = Vec::new();
+    let mut start = 0usize;
+    let mut acc_bytes = 0usize;
+    for (idx, ch) in token.char_indices() {
+        let ch_len = ch.len_utf8();
+        if acc_bytes > 0 && acc_bytes + ch_len > MAX_CHUNK_CHARS / 2 {
+            pieces.push(&token[start..idx]);
+            start = idx;
+            acc_bytes = 0;
+        }
+        acc_bytes += ch_len;
+    }
+    if start < token.len() {
+        pieces.push(&token[start..]);
+    }
+    pieces
+}
+
 /// Split extracted segments into deterministic, page/segment-local chunks
-/// targeting `limits.target_chunk_tokens` with `limits.chunk_overlap_tokens` overlap.
+/// respecting `limits.target_chunk_tokens`, `limits.chunk_overlap_tokens`,
+/// and conservative subword/character caps so 512-token embedding models do not reject dense text.
 #[must_use]
 pub fn chunk_segments(
     owner_id: OwnerId,
@@ -92,31 +160,44 @@ pub fn chunk_segments(
             continue;
         }
 
-        let words: Vec<&str> = normalized.split_whitespace().collect();
-        let word_count = words.len();
-        if word_count == 0 {
+        let mut words: Vec<&str> = Vec::new();
+        for raw in normalized.split_whitespace() {
+            words.extend(split_oversized_token(raw));
+        }
+        if words.is_empty() {
             continue;
         }
 
-        if word_count <= target {
-            chunks.push(build_chunk(
-                owner_id,
-                revision_id,
-                profile_id,
-                ordinal,
-                normalized,
-                seg.locator_json.clone(),
-                word_count,
-            ));
-            ordinal = ordinal.saturating_add(1);
-            continue;
-        }
-
-        // Slide forward across oversized segments by at least one new token.
         let mut start = 0usize;
         while start < words.len() {
-            let end = (start + target).min(words.len());
-            let piece = words[start..end].join(" ");
+            let mut end = start;
+            let mut char_len = 0usize;
+            let mut est_tokens = 0usize;
+
+            while end < words.len() && (end - start) < target {
+                let w = words[end];
+                let sep = usize::from(end > start);
+                let w_est = estimate_subword_tokens(w);
+                if end > start
+                    && (char_len + sep + w.len() > MAX_CHUNK_CHARS
+                        || est_tokens + w_est > MAX_EST_SUBWORD_TOKENS)
+                {
+                    break;
+                }
+                char_len += sep + w.len();
+                est_tokens += w_est;
+                end += 1;
+            }
+
+            if end == start {
+                end = start + 1;
+            }
+
+            let piece = if start == 0 && end == words.len() && normalized.len() <= MAX_CHUNK_CHARS {
+                normalized.clone()
+            } else {
+                words[start..end].join(" ")
+            };
             chunks.push(build_chunk(
                 owner_id,
                 revision_id,
@@ -130,7 +211,16 @@ pub fn chunk_segments(
             if end == words.len() {
                 break;
             }
-            start = start.saturating_add(step);
+
+            // Advance by configured overlap when word-limited, or by ~15% when char/subword-capped.
+            let chunk_words = end - start;
+            let next_start = if chunk_words >= target {
+                start.saturating_add(step)
+            } else {
+                let back = overlap.min(chunk_words / 4);
+                end.saturating_sub(back)
+            };
+            start = next_start.max(start + 1);
         }
     }
 
@@ -170,5 +260,59 @@ fn build_chunk(
         locator_json,
         normalized_hash,
         token_count: token_count_u32,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dense_technical_text_is_capped_for_512_token_embedders() {
+        let dense = (0..300)
+            .map(|i| format!("api_v2/auth/token_{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let seg = ExtractedSegment {
+            text: dense,
+            locator_json: "{\"kind\":\"pdf\",\"page\":1}".to_owned(),
+        };
+        let chunks = chunk_segments(
+            OwnerId::generate(),
+            "rev_dense",
+            "bge-base-en-v1.5-768d",
+            &[seg],
+            &IngestionLimits::default(),
+        );
+        assert!(chunks.len() >= 3);
+        for chunk in &chunks {
+            assert!(chunk.content_text.len() <= MAX_CHUNK_CHARS);
+            let est: usize = chunk
+                .content_text
+                .split_whitespace()
+                .map(estimate_subword_tokens)
+                .sum();
+            assert!(est <= MAX_EST_SUBWORD_TOKENS);
+        }
+    }
+
+    #[test]
+    fn oversized_single_token_splits_safely_on_utf8_boundary() {
+        let huge = "a".repeat(3_000);
+        let seg = ExtractedSegment {
+            text: huge,
+            locator_json: "{\"kind\":\"txt\",\"line_start\":1,\"line_end\":1}".to_owned(),
+        };
+        let chunks = chunk_segments(
+            OwnerId::generate(),
+            "rev_huge",
+            "bge-base-en-v1.5-768d",
+            &[seg],
+            &IngestionLimits::default(),
+        );
+        assert!(chunks.len() >= 4);
+        for chunk in &chunks {
+            assert!(chunk.content_text.len() <= MAX_CHUNK_CHARS);
+        }
     }
 }

@@ -439,6 +439,7 @@ impl EnginePort for RagEngine {
             let mut validator = CitationStreamValidator::new(allowed_refs);
             let mut full_text = String::new();
             let mut output_tokens: Option<u64> = None;
+            let mut finish_reason: Option<String> = None;
             let mut ttft_ms: Option<u64> = None;
             let mut provider_done = false;
             let mut provider_err: Option<ChatProviderError> = None;
@@ -505,7 +506,11 @@ impl EnginePort for RagEngine {
                                     output_tokens = ot;
                                 }
                             }
-                            Some(ChatChunk::Done { .. }) => {}
+                            Some(ChatChunk::Done { finish_reason: fr }) => {
+                                if fr.is_some() {
+                                    finish_reason = fr;
+                                }
+                            }
                             None => {
                                 if provider_done {
                                     break;
@@ -573,6 +578,24 @@ impl EnginePort for RagEngine {
                     },
                 )
                 .await?;
+            }
+
+            let hit_length_limit = finish_reason.as_deref() == Some("length")
+                || output_tokens.is_some_and(|t| {
+                    t >= u64::try_from(self.config.output_reserve_tokens).unwrap_or(u64::MAX)
+                });
+            if full_text.trim().is_empty() && hit_length_limit {
+                Self::emit(
+                    &tx,
+                    &mut seq,
+                    run_id,
+                    EngineEventPayload::RunFailed {
+                        code: "OUTPUT_TRUNCATED".to_owned(),
+                        retryable: true,
+                    },
+                )
+                .await?;
+                return Ok(());
             }
 
             let outcome = if had_evidence {
