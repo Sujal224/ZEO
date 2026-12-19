@@ -14,6 +14,11 @@ const DEFAULT_LOG_LEVEL: &str = "info,zeo_backend=debug,tower_http=info";
 const DEFAULT_BODY_LIMIT_BYTES: usize = 1_048_576; // 1 MiB for control-plane JSON
 const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 30;
 const DEFAULT_SHUTDOWN_TIMEOUT_SECS: u64 = 15;
+const DEFAULT_DATABASE_MAX_CONNECTIONS: u32 = 5;
+const DEFAULT_DATABASE_BUSY_TIMEOUT_MS: u64 = 5_000;
+const DEFAULT_QDRANT_COLLECTION: &str = "zeo_text_768_v1";
+const DEFAULT_QDRANT_VECTOR_SIZE: usize = 768;
+const DEFAULT_QDRANT_TIMEOUT_SECS: u64 = 10;
 
 /// Deployment environment classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,7 +92,20 @@ pub struct AppConfig {
     pub shutdown_timeout_secs: u64,
     pub public_origin: Option<String>,
     pub database_url: Option<Redacted<String>>,
+    #[validate(range(min = 1, max = 32))]
+    pub database_max_connections: u32,
+    #[validate(range(min = 100, max = 30_000))]
+    pub database_busy_timeout_ms: u64,
+    pub qdrant_url: Option<String>,
+    pub qdrant_api_key: Option<Redacted<String>>,
+    #[validate(length(min = 1, max = 128))]
+    pub qdrant_collection: String,
+    #[validate(range(min = 64, max = 4_096))]
+    pub qdrant_vector_size: usize,
+    #[validate(range(min = 1, max = 60))]
+    pub qdrant_timeout_secs: u64,
     pub readiness_require_database: bool,
+    pub readiness_require_qdrant: bool,
     pub readiness_require_engine: bool,
 }
 
@@ -104,10 +122,18 @@ impl fmt::Debug for AppConfig {
             .field("shutdown_timeout_secs", &self.shutdown_timeout_secs)
             .field("public_origin", &self.public_origin)
             .field("database_url", &self.database_url)
+            .field("database_max_connections", &self.database_max_connections)
+            .field("database_busy_timeout_ms", &self.database_busy_timeout_ms)
+            .field("qdrant_url", &self.qdrant_url)
+            .field("qdrant_api_key", &self.qdrant_api_key)
+            .field("qdrant_collection", &self.qdrant_collection)
+            .field("qdrant_vector_size", &self.qdrant_vector_size)
+            .field("qdrant_timeout_secs", &self.qdrant_timeout_secs)
             .field(
                 "readiness_require_database",
                 &self.readiness_require_database,
             )
+            .field("readiness_require_qdrant", &self.readiness_require_qdrant)
             .field("readiness_require_engine", &self.readiness_require_engine)
             .finish()
     }
@@ -174,9 +200,41 @@ impl AppConfig {
         let database_url = non_empty(&lookup, "DATABASE_URL")
             .or_else(|| non_empty(&lookup, "ZEO_DATABASE_URL"))
             .map(Redacted::new);
+        let database_max_connections = parse_num(
+            &lookup,
+            "ZEO_DATABASE_MAX_CONNECTIONS",
+            DEFAULT_DATABASE_MAX_CONNECTIONS,
+        )?;
+        let database_busy_timeout_ms = parse_num(
+            &lookup,
+            "ZEO_DATABASE_BUSY_TIMEOUT_MS",
+            DEFAULT_DATABASE_BUSY_TIMEOUT_MS,
+        )?;
+
+        let qdrant_url =
+            non_empty(&lookup, "QDRANT_URL").or_else(|| non_empty(&lookup, "ZEO_QDRANT_URL"));
+        let qdrant_api_key = non_empty(&lookup, "QDRANT_API_KEY")
+            .or_else(|| non_empty(&lookup, "ZEO_QDRANT_API_KEY"))
+            .map(Redacted::new);
+        let qdrant_collection = non_empty(&lookup, "QDRANT_COLLECTION")
+            .unwrap_or_else(|| DEFAULT_QDRANT_COLLECTION.to_owned());
+        let qdrant_vector_size = match non_empty(&lookup, "QDRANT_VECTOR_SIZE")
+            .or_else(|| non_empty(&lookup, "EMBED_DIMENSIONS"))
+        {
+            Some(raw) => raw
+                .parse::<usize>()
+                .map_err(|_| ConfigError::InvalidValue {
+                    key: "QDRANT_VECTOR_SIZE",
+                    reason: format!("could not parse numeric value '{raw}'"),
+                })?,
+            None => DEFAULT_QDRANT_VECTOR_SIZE,
+        };
+        let qdrant_timeout_secs =
+            parse_num(&lookup, "QDRANT_TIMEOUT_SECS", DEFAULT_QDRANT_TIMEOUT_SECS)?;
 
         let readiness_require_database =
             parse_bool(&lookup, "ZEO_READINESS_REQUIRE_DATABASE", true)?;
+        let readiness_require_qdrant = parse_bool(&lookup, "ZEO_READINESS_REQUIRE_QDRANT", true)?;
         let readiness_require_engine = parse_bool(&lookup, "ZEO_READINESS_REQUIRE_ENGINE", true)?;
 
         let config = Self {
@@ -190,7 +248,15 @@ impl AppConfig {
             shutdown_timeout_secs,
             public_origin,
             database_url,
+            database_max_connections,
+            database_busy_timeout_ms,
+            qdrant_url,
+            qdrant_api_key,
+            qdrant_collection,
+            qdrant_vector_size,
+            qdrant_timeout_secs,
             readiness_require_database,
+            readiness_require_qdrant,
             readiness_require_engine,
         };
 
@@ -217,6 +283,12 @@ impl AppConfig {
         Duration::from_secs(self.shutdown_timeout_secs)
     }
 
+    /// Qdrant REST request timeout as a `Duration`.
+    #[must_use]
+    pub fn qdrant_timeout(&self) -> Duration {
+        Duration::from_secs(self.qdrant_timeout_secs)
+    }
+
     fn validate_cross_field_rules(&self) -> Result<(), ConfigError> {
         if let Some(origin) = &self.public_origin {
             let valid_scheme = origin.starts_with("https://")
@@ -233,6 +305,35 @@ impl AppConfig {
                 reason: "PUBLIC_ORIGIN is required when ZEO_ENV=production".to_owned(),
             });
         }
+
+        if let Some(url) = &self.qdrant_url {
+            let after_scheme = url
+                .strip_prefix("https://")
+                .or_else(|| url.strip_prefix("http://"));
+            let host = after_scheme
+                .and_then(|rest| rest.split(['/', '?', '#']).next())
+                .unwrap_or_default();
+            if host.is_empty() || url.chars().any(char::is_whitespace) {
+                return Err(ConfigError::InvalidValue {
+                    key: "QDRANT_URL",
+                    reason: "QDRANT_URL must use http:// or https:// with a non-empty host"
+                        .to_owned(),
+                });
+            }
+        }
+
+        if !self
+            .qdrant_collection
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err(ConfigError::InvalidValue {
+                key: "QDRANT_COLLECTION",
+                reason: "QDRANT_COLLECTION must contain only ASCII letters, digits, '_', or '-'"
+                    .to_owned(),
+            });
+        }
+
         Ok(())
     }
 }
