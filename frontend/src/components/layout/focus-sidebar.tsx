@@ -107,7 +107,7 @@ export function FocusSidebar() {
             pathname === "/data-control" && "font-medium"
           )}
         >
-          Data Control
+          Files
         </Link>
       </nav>
 
@@ -133,7 +133,7 @@ export function FocusSidebar() {
               </li>
             );
           })}
-          {sessionQuery.isLive && displayConversations.length === 0 && (
+          {displayConversations.length === 0 && (
             <li className="pl-[29px] pr-4 font-sans text-[13px] text-[var(--slate)]">
               No conversations yet.
             </li>

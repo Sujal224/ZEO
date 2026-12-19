@@ -26,7 +26,7 @@ import {
   useUploadDocumentMutation,
 } from "@/hooks/use-zeo-api";
 import { useWorkspaceStore } from "@/stores/workspace-store";
-import { INITIAL_DOCUMENTS, SALES_SCHEMA_PREVIEW } from "@/lib/fixtures";
+import { friendlyErrorMessage } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
 import { KINETIC_EASE, KINETIC_SPRING } from "@/lib/motion";
 import type { DocumentRecord, ImportStage } from "@/lib/schemas";
@@ -71,8 +71,8 @@ function normalizeStage(raw: string | null): ImportStage {
 }
 
 export default function DataControlPage() {
-  const [previewDocs, setPreviewDocs] = useState<DocumentRecord[]>(INITIAL_DOCUMENTS);
-  const [selectedId, setSelectedId] = useState<string>("ds_sales");
+  const [previewDocs, setPreviewDocs] = useState<DocumentRecord[]>([]);
+  const [selectedId, setSelectedId] = useState<string>("");
   const [filter, setFilter] = useState<FilterTab>("all");
   const [search, setSearch] = useState("");
   const [dragging, setDragging] = useState(false);
@@ -109,7 +109,7 @@ export default function DataControlPage() {
               ? `${d.page_or_row_count} rows`
               : `${d.page_or_row_count} pages`
             : "Pending extraction",
-        warnings: d.error_code ? [d.error_code] : [],
+        warnings: d.error_code ? [friendlyErrorMessage(d.error_code)] : [],
         updatedAt: d.updated_at,
       }));
     }
@@ -204,7 +204,7 @@ export default function DataControlPage() {
         stage: "queued",
         sizeBytes: f.size,
         pagesOrRows: "Pending extraction",
-        warnings: ["Local UI preview — connect backend API to persist and index."],
+        warnings: ["Upload could not be saved while offline. Please try again in a moment."],
         updatedAt: new Date().toISOString(),
       };
     });
@@ -273,12 +273,11 @@ export default function DataControlPage() {
             <div className="min-w-0">
               <div className="flex items-baseline gap-3">
                 <h1 className="truncate font-sans text-[20px] font-medium tracking-[-0.03em] text-[var(--graphite)]">
-                  Data Control
+                  Files
                 </h1>
                 <span className="mono-label hidden text-[11px] sm:inline">
                   {docs.length} sources · {readyCount} ready
                   {activeCount > 0 ? ` · ${activeCount} processing` : ""}
-                  {isLive ? " · live" : ""}
                 </span>
               </div>
             </div>
@@ -501,9 +500,7 @@ export default function DataControlPage() {
               <p className="mono-label text-[11px]">
                 {dragging
                   ? "Release to upload"
-                  : isLive
-                    ? "Drop PDF / DOCX / TXT / CSV / XLSX to ingest live"
-                    : "Drop PDF / DOCX / TXT / CSV / XLSX to stage"}
+                  : "Drop PDF / DOCX / TXT / CSV / XLSX to upload"}
               </p>
               <button
                 type="button"
@@ -537,16 +534,10 @@ export default function DataControlPage() {
                   </div>
 
                   <Link
-                    href={
-                      selectedDoc.id === "ds_sales"
-                        ? "/chat/quarterly-revenue"
-                        : selectedDoc.id === "doc_policy"
-                          ? "/chat/research-notes"
-                          : "/"
-                    }
+                    href="/"
                     className="inline-flex h-[32px] shrink-0 items-center gap-1 rounded-[8px] bg-[var(--titanium)] px-3 text-[12px] font-medium text-[var(--graphite)] transition-colors hover:bg-[var(--alloy)]/60"
                   >
-                    <span>Open</span>
+                    <span>Ask</span>
                     <ArrowUpRight className="size-3.5" aria-hidden="true" />
                   </Link>
                 </div>
@@ -637,64 +628,6 @@ export default function DataControlPage() {
                         </div>
                       )}
                     </div>
-                  ) : selectedDoc.id === "ds_sales" ? (
-                    <div className="mt-5">
-                      <div className="flex items-baseline justify-between">
-                        <p className="mono-label text-[11px] uppercase">
-                          Sheet {SALES_SCHEMA_PREVIEW.sheetName} · {SALES_SCHEMA_PREVIEW.range}
-                        </p>
-                        <p className="mono-label text-[11px]">
-                          {SALES_SCHEMA_PREVIEW.rowCount} rows · {SALES_SCHEMA_PREVIEW.currency}
-                        </p>
-                      </div>
-
-                      <div className="mt-2 overflow-x-auto rounded-[10px] bg-[var(--titanium)]/60 px-3 py-2">
-                        <table className="w-full border-collapse text-left text-[12px]">
-                          <thead>
-                            <tr className="border-b border-[var(--alloy)]/80">
-                              <th className="mono-label pb-1.5 pr-2 text-[10px] font-normal">ID</th>
-                              <th className="mono-label pb-1.5 pr-2 text-[10px] font-normal">
-                                COLUMN
-                              </th>
-                              <th className="mono-label pb-1.5 pr-2 text-[10px] font-normal">
-                                TYPE
-                              </th>
-                              <th className="mono-label pb-1.5 text-right text-[10px] font-normal">
-                                NULLS
-                              </th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-[var(--alloy)]/50">
-                            {SALES_SCHEMA_PREVIEW.columns.map((col) => (
-                              <tr key={col.id}>
-                                <td className="mono-label py-2 pr-2 text-[11px]">{col.id}</td>
-                                <td className="py-2 pr-2 font-medium text-[var(--graphite)]">
-                                  {col.originalName}
-                                </td>
-                                <td className="mono-label py-2 pr-2 text-[11px]">{col.type}</td>
-                                <td className="mono-label py-2 text-right text-[11px] tabular-nums">
-                                  {col.nullCount}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-
-                      <div className="mt-4">
-                        <p className="mono-label mb-1.5 text-[11px] uppercase">Import notes</p>
-                        <ul className="grid gap-1.5">
-                          {SALES_SCHEMA_PREVIEW.warnings.map((w) => (
-                            <li
-                              key={w}
-                              className="rounded-[8px] bg-[var(--titanium)]/70 px-3 py-2 font-mono text-[11px] leading-[1.45] text-[var(--slate)]"
-                            >
-                              {w}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    </div>
                   ) : (
                     <div className="mt-5 grid gap-3">
                       <div className="grid grid-cols-2 gap-2">
@@ -748,11 +681,7 @@ export default function DataControlPage() {
                     title={isLive ? "Trigger new revision reindex" : "Reindex requires live session"}
                   >
                     <RotateCw className="size-3" />
-                    {isLive
-                      ? reindexMutation.isPending
-                        ? "Queueing…"
-                        : "Reindex"
-                      : "Reindex (API offline)"}
+                    {reindexMutation.isPending ? "Queueing…" : "Reindex"}
                   </button>
                   <button
                     type="button"
@@ -777,7 +706,7 @@ export default function DataControlPage() {
             LIMITS: 25 MiB / FILE · 300 PDF PAGES · 100K ROWS / SHEET · 1M CELLS
           </p>
           <p className="mono-label hidden text-[11px] sm:block">
-            SQLITE WAL + QDRANT REBUILDABLE INDEX
+            PRIVATE LOCAL STORAGE
           </p>
         </footer>
       </main>

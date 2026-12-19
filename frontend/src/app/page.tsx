@@ -73,7 +73,9 @@ export default function FocusWorkspacePage() {
         return;
       } catch (err) {
         setComposerState("attached");
-        setDispatchError(err instanceof Error ? err.message : "Failed to start live session.");
+        setDispatchError(
+          err instanceof Error ? err.message : "Couldn't send your message. Please try again."
+        );
         return;
       }
     }
@@ -152,9 +154,7 @@ export default function FocusWorkspacePage() {
             )}
           </div>
 
-          <p className="mono-label whitespace-nowrap">
-            {sessionQuery.isLive ? "PRIVATE SESSION · LIVE" : "PRIVATE SESSION"}
-          </p>
+          <p className="mono-label whitespace-nowrap">PRIVATE SESSION</p>
         </header>
 
         {/* Center hero + Composer — exact Figma vertical cadence inside 900px viewport */}

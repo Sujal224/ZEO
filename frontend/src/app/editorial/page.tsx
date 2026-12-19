@@ -6,6 +6,7 @@ import { motion } from "motion/react";
 import { DirectionalMark } from "@/components/brand/directional-mark";
 import { ZeoWordmark } from "@/components/brand/zeo-wordmark";
 import { KineticComposer } from "@/components/composer/kinetic-composer";
+import { useConversationsQuery, useSessionQuery } from "@/hooks/use-zeo-api";
 import { KINETIC_EASE } from "@/lib/motion";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 
@@ -17,7 +18,16 @@ export default function EditorialPage() {
   const router = useRouter();
   const setSearchOpen = useWorkspaceStore((s) => s.setSearchOpen);
   const setSettingsOpen = useWorkspaceStore((s) => s.setSettingsOpen);
-  const conversations = useWorkspaceStore((s) => s.conversations);
+  const localConversations = useWorkspaceStore((s) => s.conversations);
+  const sessionQuery = useSessionQuery();
+  const conversationsQuery = useConversationsQuery(sessionQuery.isLive);
+  const conversations =
+    sessionQuery.isLive && conversationsQuery.data
+      ? conversationsQuery.data.items.map((item) => ({
+          id: item.id,
+          title: item.title?.trim() || "Untitled conversation",
+        }))
+      : localConversations.map((item) => ({ id: item.id, title: item.title }));
 
   return (
     <div className="flex min-h-dvh w-full flex-col bg-[var(--porcelain)]">
@@ -45,7 +55,7 @@ export default function EditorialPage() {
                 Search
               </button>
               <Link href="/data-control" className="transition-opacity hover:opacity-65">
-                Data Control
+                Files
               </Link>
               <Link href="/index" className="transition-opacity hover:opacity-65">
                 History
@@ -127,7 +137,7 @@ export default function EditorialPage() {
                   href={`/chat/${item.id}`}
                   className="group flex h-[70px] items-center justify-between font-sans text-[19px] font-medium tracking-[-0.02em] text-[var(--graphite)] transition-opacity hover:opacity-70"
                 >
-                  <span>{item.title}</span>
+                  <span className="truncate">{item.title}</span>
                   <span
                     className="text-[18px] font-normal transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
                     aria-hidden="true"
@@ -137,6 +147,11 @@ export default function EditorialPage() {
                 </Link>
               </li>
             ))}
+            {conversations.length === 0 && (
+              <li className="border-t border-[var(--alloy)] py-6 text-[15px] text-[var(--slate)]">
+                No conversations yet. Start one on the left.
+              </li>
+            )}
           </ul>
         </aside>
       </main>

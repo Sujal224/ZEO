@@ -8,7 +8,6 @@ import type {
   ProcessingPhase,
   ZeoMode,
 } from "@/lib/schemas";
-import { RECENT_CONVERSATIONS } from "@/lib/fixtures";
 
 export type ComposerVisualState = "idle" | "attached" | "processing";
 
@@ -68,7 +67,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   searchOpen: false,
   settingsOpen: false,
   activeCitation: null,
-  conversations: RECENT_CONVERSATIONS,
+  conversations: [],
   reducedMotionOverride: false,
   allowFallback: false,
 

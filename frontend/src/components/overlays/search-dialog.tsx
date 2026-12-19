@@ -3,16 +3,20 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowUpRight, Search, X } from "lucide-react";
+import {
+  useConversationsQuery,
+  useDocumentsQuery,
+  useSessionQuery,
+} from "@/hooks/use-zeo-api";
 import { useWorkspaceStore } from "@/stores/workspace-store";
-import { INITIAL_DOCUMENTS } from "@/lib/fixtures";
 
 const DIRECTION_LINKS = [
-  { href: "/", label: "A / Focus", hint: "Default sidebar workspace" },
-  { href: "/editorial", label: "B / Editorial", hint: "Split hero + resume rail" },
-  { href: "/index", label: "C / Index", hint: "Utility rail + conversation table" },
-  { href: "/processing", label: "03 / Processing demo", hint: "360ms kinetic phase loop" },
-  { href: "/foundations", label: "01 / Foundations", hint: "Tokens, type, and brand specs" },
-  { href: "/data-control", label: "Data Control", hint: "Sources and Sales.xlsx schema" },
+  { href: "/", label: "Focus", hint: "Default workspace" },
+  { href: "/editorial", label: "Editorial", hint: "Split hero + resume rail" },
+  { href: "/index", label: "Index", hint: "Conversation history table" },
+  { href: "/processing", label: "Processing demo", hint: "Kinetic phase loop" },
+  { href: "/foundations", label: "Foundations", hint: "Tokens, type, and brand specs" },
+  { href: "/data-control", label: "Files", hint: "Uploaded documents and schemas" },
 ];
 
 export function SearchDialog() {
@@ -22,7 +26,28 @@ export function SearchDialog() {
 
   const open = useWorkspaceStore((s) => s.searchOpen);
   const setOpen = useWorkspaceStore((s) => s.setSearchOpen);
-  const conversations = useWorkspaceStore((s) => s.conversations);
+  const localConversations = useWorkspaceStore((s) => s.conversations);
+  const sessionQuery = useSessionQuery();
+  const conversationsQuery = useConversationsQuery(sessionQuery.isLive);
+  const documentsQuery = useDocumentsQuery(sessionQuery.isLive);
+
+  const conversations =
+    sessionQuery.isLive && conversationsQuery.data
+      ? conversationsQuery.data.items.map((item) => ({
+          id: item.id,
+          title: item.title?.trim() || "Untitled conversation",
+          sourceLabel: `${item.message_count} messages`,
+        }))
+      : localConversations;
+
+  const docs =
+    sessionQuery.isLive && documentsQuery.data
+      ? documentsQuery.data.items.map((d) => ({
+          id: d.id,
+          displayName: d.display_name,
+          stage: d.import_state ?? "queued",
+        }))
+      : [];
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -61,7 +86,7 @@ export function SearchDialog() {
   const matchingChats = conversations.filter(
     (c) => !q || c.title.toLowerCase().includes(q) || c.sourceLabel.toLowerCase().includes(q)
   );
-  const matchingDocs = INITIAL_DOCUMENTS.filter(
+  const matchingDocs = docs.filter(
     (d) => !q || d.displayName.toLowerCase().includes(q)
   );
   const matchingViews = DIRECTION_LINKS.filter(
@@ -131,7 +156,7 @@ export function SearchDialog() {
 
         {matchingDocs.length > 0 && (
           <section className="p-2">
-            <p className="mono-label px-2 pb-2 text-[11px] uppercase">Sources</p>
+            <p className="mono-label px-2 pb-2 text-[11px] uppercase">Files</p>
             <ul className="grid gap-0.5">
               {matchingDocs.map((doc) => (
                 <li key={doc.id}>

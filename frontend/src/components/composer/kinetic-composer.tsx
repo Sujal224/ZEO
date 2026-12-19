@@ -158,7 +158,7 @@ export function KineticComposer({
           }
         }}
         className={cn(
-          "absolute left-[24px] right-[24px] top-[21px] h-[40px] resize-none appearance-none border-0 bg-transparent font-sans text-[20px] font-normal leading-[normal] tracking-[-0.02em] text-[var(--graphite)] shadow-none outline-none ring-0 placeholder:text-[var(--slate)] transition-colors duration-200 focus:border-0 focus:shadow-none focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0",
+          "kinetic-composer-input absolute left-[24px] right-[24px] top-[21px] h-[40px] resize-none appearance-none border-0 bg-transparent font-sans text-[20px] font-normal leading-[normal] tracking-[-0.02em] text-[var(--graphite)] shadow-none outline-none outline-0 outline-offset-0 ring-0 placeholder:text-[var(--slate)] focus:border-0 focus:shadow-none focus:outline-none focus:outline-0 focus:outline-offset-0 focus:ring-0 focus-visible:outline-none focus-visible:outline-0 focus-visible:outline-offset-0 focus-visible:ring-0",
           isProcessing && "placeholder:text-[var(--slate)]"
         )}
       />

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Check, Copy } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -17,6 +18,17 @@ function ShikiCodeBlock({ language, code }: CodeBlockProps) {
   const [tokens, setTokens] = useState<Array<Array<{ content: string; color?: string }>> | null>(
     null
   );
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // Clipboard unavailable in restricted context.
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -48,6 +60,15 @@ function ShikiCodeBlock({ language, code }: CodeBlockProps) {
         <span className="font-mono text-[11px] uppercase tracking-[0.04em] text-white/60">
           {language || "code"}
         </span>
+        <button
+          type="button"
+          onClick={() => void handleCopy()}
+          aria-label={copied ? "Code copied" : "Copy code"}
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-white/65 transition-colors hover:bg-white/10 hover:text-white"
+        >
+          {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
+          <span>{copied ? "Copied" : "Copy"}</span>
+        </button>
       </div>
       <pre className="overflow-x-auto p-4 font-mono text-[13px] leading-[1.6]">
         <code>
@@ -101,7 +122,7 @@ export function MarkdownRenderer({
         return (
           <span
             key={idx}
-            className="mx-0.5 inline-flex items-center rounded bg-[var(--titanium)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--slate)]"
+            className="mx-0.5 inline-flex items-center rounded-md bg-[var(--porcelain)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--slate)] ring-1 ring-[var(--alloy)]/55"
             title="Citation unavailable"
           >
             {part}
@@ -113,7 +134,7 @@ export function MarkdownRenderer({
           key={idx}
           type="button"
           onClick={() => onSelectCitation?.(citation)}
-          className="mx-0.5 inline-flex items-center rounded bg-[var(--titanium)] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--graphite)] transition-colors hover:bg-[var(--vermilion)] hover:text-[var(--graphite)]"
+          className="mx-0.5 inline-flex items-center rounded-md bg-[var(--porcelain)] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--graphite)] ring-1 ring-[var(--alloy)]/60 transition-colors hover:bg-[var(--graphite)] hover:text-[var(--porcelain)] hover:ring-[var(--graphite)]"
           title={`${citation.label}${citation.page ? ` · Page ${citation.page}` : ""}`}
         >
           {ref}
