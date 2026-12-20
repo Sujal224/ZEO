@@ -119,12 +119,15 @@ pub async fn get_document_schema(
             .await
             .map_err(|err| map_repo_error(err, &request_id))?;
 
+    let (relationships, warnings) =
+        crate::analytics::discover_workbook_relationships(&state, session.owner_id, &bundle).await;
+
     Ok(Json(DocumentSchemaResponse {
         document_id,
         workbook: bundle.workbook,
         sheets: bundle.sheets,
-        relationships: Vec::new(),
-        warnings: bundle.warnings,
+        relationships,
+        warnings,
     }))
 }
 

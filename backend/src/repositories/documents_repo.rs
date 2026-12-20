@@ -680,3 +680,81 @@ pub async fn get_authorized_dataset_snapshot(
         warnings_json: row.try_get("warnings_json")?,
     })
 }
+
+/// Authorized sealed `workbook-sqlite-v1` snapshot and visible sheet schemas for cross-sheet queries.
+#[derive(Debug, Clone)]
+pub struct AuthorizedWorkbookSnapshot {
+    pub workbook_id: String,
+    pub revision_id: String,
+    pub snapshot_format: String,
+    pub snapshot_key: String,
+    pub snapshot_hash: String,
+    pub sheet_schemas_json: Vec<String>,
+    pub warnings_json: String,
+}
+
+/// Authorize a sealed multi-sheet workbook strictly by `owner_id`, active document,
+/// ready `revision_number`, and `workbook-sqlite-v1` snapshot format.
+pub async fn get_authorized_workbook_snapshot(
+    pool: &SqlitePool,
+    owner_id: OwnerId,
+    workbook_id: &str,
+    revision_number: u32,
+) -> Result<AuthorizedWorkbookSnapshot, RepoError> {
+    let owner_str = owner_id.to_string();
+    let row = sqlx::query(
+        "SELECT w.id, w.revision_id, w.snapshot_format, w.snapshot_key, w.snapshot_hash, w.warnings_json
+         FROM workbooks w
+         INNER JOIN revisions r ON r.id = w.revision_id AND r.owner_id = w.owner_id
+         INNER JOIN documents d ON d.id = r.document_id AND d.owner_id = r.owner_id
+         WHERE w.id = ?
+           AND w.owner_id = ?
+           AND r.revision_number = ?
+           AND r.import_state = 'ready'
+           AND d.visibility = 'active' AND d.active_revision = r.revision_number
+           AND w.snapshot_format = 'workbook-sqlite-v1'
+         LIMIT 1",
+    )
+    .bind(workbook_id)
+    .bind(&owner_str)
+    .bind(i64::from(revision_number))
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(row) = row else {
+        return Err(RepoError::NotFound);
+    };
+
+    let revision_id: String = row.try_get("revision_id")?;
+    let snapshot_key: Option<String> = row.try_get("snapshot_key")?;
+    let snapshot_hash: Option<String> = row.try_get("snapshot_hash")?;
+    let (Some(snapshot_key), Some(snapshot_hash)) = (snapshot_key, snapshot_hash) else {
+        return Err(RepoError::SourceNotReady);
+    };
+
+    let ds_rows = sqlx::query(
+        "SELECT schema_json FROM datasets
+         WHERE revision_id = ? AND owner_id = ? AND workbook_id = ?
+         ORDER BY sheet_index ASC, sheet_id ASC",
+    )
+    .bind(&revision_id)
+    .bind(&owner_str)
+    .bind(workbook_id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut sheet_schemas_json = Vec::with_capacity(ds_rows.len());
+    for ds_row in ds_rows {
+        sheet_schemas_json.push(ds_row.try_get("schema_json")?);
+    }
+
+    Ok(AuthorizedWorkbookSnapshot {
+        workbook_id: row.try_get("id")?,
+        revision_id,
+        snapshot_format: row.try_get("snapshot_format")?,
+        snapshot_key,
+        snapshot_hash,
+        sheet_schemas_json,
+        warnings_json: row.try_get("warnings_json")?,
+    })
+}
