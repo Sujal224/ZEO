@@ -14,6 +14,20 @@ function streamFromChunks(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
 }
 
 describe("SSE stream parser", () => {
+  it("keeps the report identity, exact values and missing quarters", async () => {
+    const events: StreamEvent[] = [];
+    const raw = [
+      { type: "table", columns: [{ key: "metric", label: "Revenue", type: "currency_minor_units" }],
+        rows: [{ metric: "9007199254740993" }], truncated: false, totalMinorUnits: "9007199254740993", provenance: "Sales" },
+      { type: "chart", spec: { kind: "bar", x: "quarter", y: ["metric"], title: "Revenue", categories: ["2026-Q1", "2026-Q2"] } },
+    ].map((item, i) => `id: ${i+1}\nevent: ${item.type}\ndata: ${JSON.stringify({ v: 1, run_id: "r", result_id: "res", ...item })}\n\n`).join("");
+    await consumeSseStream(streamFromChunks([new TextEncoder().encode(raw)]), {
+      onEvent: (event) => events.push(event),
+    });
+    expect(events[0]).toMatchObject({ result_id: "res", totalMinorUnits: "9007199254740993", provenance: "Sales" });
+    expect(events[1]).toMatchObject({ result_id: "res", spec: { categories: ["2026-Q1", "2026-Q2"] } });
+  });
+
   it("handles split multi-byte UTF-8, comment heartbeats, duplicates, and gap detection", async () => {
     const encoder = new TextEncoder();
     const raw = [

@@ -30,8 +30,8 @@ interface KineticComposerProps {
 const TOOL_OPTIONS: Array<{ id: ZeoMode; label: string; hint: string }> = [
   { id: "auto", label: "Auto", hint: "Route based on selected sources" },
   { id: "documents", label: "Documents", hint: "Grounded retrieval with citations" },
-  { id: "analytics", label: "Analytics", hint: "Typed plan & DuckDB calculation" },
-  { id: "mixed", label: "Mixed", hint: "Compare policy & spreadsheet data" },
+  { id: "analytics", label: "Analytics", hint: "Calculate from an attached spreadsheet" },
+  { id: "mixed", label: "Mixed", hint: "Calculate and check document evidence separately" },
   { id: "image", label: "Image", hint: "Disabled until provider is set" },
 ];
 
@@ -70,7 +70,10 @@ export function KineticComposer({
   const isProcessing = visualState === "processing";
   const isAttached = visualState === "attached";
 
+  const multipleSheets = !isProcessing && attachments.filter((a) => /\.(xlsx|csv)$/i.test(a.name)).length > 1;
+
   const handleSubmit = () => {
+    if (multipleSheets) return;
     if (isProcessing) {
       onStop?.();
       return;
@@ -126,6 +129,11 @@ export function KineticComposer({
         className
       )}
     >
+      {multipleSheets && (
+        <p role="alert" className="absolute bottom-full mb-1 rounded bg-[var(--porcelain)] px-3 py-1 text-xs">
+          Remove extra spreadsheets before sending. You can analyze one workbook at a time.
+        </p>
+      )}
       {/* Hidden native file input */}
       <input
         ref={fileInputRef}
@@ -134,7 +142,10 @@ export function KineticComposer({
         multiple
         accept=".pdf,.txt,.docx,.csv,.xlsx"
         className="sr-only"
-        onChange={(e) => handleFileChange(e.target.files)}
+        onChange={(e) => {
+          handleFileChange(e.target.files);
+          e.target.value = "";
+        }}
         tabIndex={-1}
       />
 
@@ -281,6 +292,7 @@ export function KineticComposer({
         <motion.button
           type="button"
           onClick={handleSubmit}
+          disabled={multipleSheets}
           data-testid="composer-action"
           whileHover={{ y: -1, scale: 1.01 }}
           whileTap={{ scale: 0.96 }}

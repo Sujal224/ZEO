@@ -6,6 +6,8 @@ describe("format utilities", () => {
     expect(formatMinorUnits(120000, "INR", 2)).toBe("₹1,200.00");
     expect(formatMinorUnits(100000, "INR", 2)).toBe("₹1,000.00");
     expect(formatMinorUnits(220000, "INR", 2)).toBe("₹2,200.00");
+    expect(formatMinorUnits("9007199254740993", "USD", 2)).toBe("$90,071,992,547,409.93");
+    expect(formatMinorUnits(-5, "INR", 2)).toBe("-₹0.05");
     expect(formatMinorUnits(-5050, "INR", 2)).toBe("-₹50.50");
   });
 

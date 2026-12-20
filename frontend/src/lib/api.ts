@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { consumeSseStream, type SseParseCallbacks } from "./sse";
+import { CitationRefSchema, TablePayloadSchema, ChartSpecSchema } from "./schemas";
 import type { ModelAlias, OutputType, ZeoMode } from "./schemas";
 
 // Keep CSRF token strictly in memory — never persist tokens in localStorage or sessionStorage.
@@ -185,6 +186,11 @@ export const ApiMessageRecordSchema = z.object({
   status: z.enum(["provisional", "complete", "interrupted", "cancelled"]),
   run_id: z.string().nullable(),
   hidden_reason: z.string().nullable(),
+  citations: z.array(CitationRefSchema).default([]),
+  reports: z.array(z.object({
+    table: TablePayloadSchema,
+    chart: z.object({ result_id: z.string(), spec: ChartSpecSchema }).nullable(),
+  })).default([]),
   created_at: z.string(),
 });
 export type ApiMessageRecord = z.infer<typeof ApiMessageRecordSchema>;
@@ -350,6 +356,8 @@ export function friendlyErrorMessage(code: string, status?: number): string {
       return "The response stopped before finishing. Try asking a more specific question.";
     case "RATE_LIMITED":
       return "Too many requests right now. Please wait a moment and try again.";
+    case "CALCULATION_FAILED":
+      return "The calculation could not be completed. Check the spreadsheet and try again.";
     case "INVALID_REQUEST":
       return "That request could not be processed. Please check your input and try again.";
     case "DEPENDENCY_UNAVAILABLE":

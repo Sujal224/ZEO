@@ -60,7 +60,7 @@ export default function FocusWorkspacePage() {
         const created = await createConv.mutateAsync(title);
         const params = new URLSearchParams({
           q: trimmed,
-          mode: uploadedIds.length > 0 && mode === "auto" ? "documents" : mode,
+          mode,
           model,
         });
         if (uploadedIds.length > 0) {
