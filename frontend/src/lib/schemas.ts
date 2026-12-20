@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   ChartSpecSchema,
+  FinancialSummaryEventSchema,
   FormulaWarningEventSchema,
   TablePayloadSchema,
   WorkbookResolvedEventSchema,
@@ -8,6 +9,9 @@ import {
 export {
   ChartKindSchema,
   ChartSpecSchema,
+  FinancialMetricSchema,
+  FinancialMetricValueSchema,
+  FinancialSummaryEventSchema,
   FormulaWarningEventSchema,
   TableCellSchema,
   TableColumnSchema,
@@ -18,6 +22,9 @@ export {
 export type {
   ChartKind,
   ChartSpec,
+  FinancialMetric,
+  FinancialMetricValue,
+  FinancialSummaryEvent,
   FormulaWarningEvent,
   TableCell,
   TableColumn,
@@ -231,6 +238,7 @@ export const StreamEventSchema = z.discriminatedUnion("type", [
   StageEventSchema,
   WorkbookResolvedEventSchema,
   FormulaWarningEventSchema,
+  FinancialSummaryEventSchema,
   CitationEventSchema,
   TextDeltaEventSchema,
   TableEventSchema,

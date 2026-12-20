@@ -80,6 +80,7 @@ pub fn build_router(state: AppState) -> Router {
             "/analytics/approvals",
             post(analytics::approve_analytics_formulas),
         )
+        .route("/analytics/finance", post(analytics::run_analytics_finance))
         .route("/analytics/query", post(analytics::run_analytics_query))
         .route("/runs/{id}", get(runs::get_run))
         .route("/runs/{id}/cancel", post(runs::cancel_run))

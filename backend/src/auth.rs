@@ -1,20 +1,17 @@
-//! Session cookie authentication, deterministic CSRF derivation, Origin checks,
-//! and optional HMAC-signed edge assertion verification (`Agent.md` §6 & §13).
-//!
-//! Security invariants:
-//! - Only SHA-256 hashes of session and CSRF tokens are stored in SQLite.
-//! - CSRF token is derived via HMAC-SHA256 from the raw `HttpOnly` session cookie,
-//!   so multiple browser tabs share a stable token without storing plaintext in SQLite.
-//! - All secret comparisons use constant-time `subtle::ConstantTimeEq`.
-//! - No client-supplied owner header is ever trusted.
+//! HTTP/SQLx authentication adapter delegating all cryptographic, cookie, CSRF,
+//! origin, edge-assertion, and idempotency invariants to `zeo-security` (`Agent.md` §6 & §13).
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use hmac::{Hmac, Mac};
 use http::HeaderMap;
 use http::header::{COOKIE, ORIGIN};
-use sha2::Sha256;
-use subtle::ConstantTimeEq;
+pub use zeo_security::crypto::{constant_time_eq, sha256_hex};
+pub use zeo_security::headers::{
+    CSRF_HEADER_NAME, EDGE_SIGNATURE_HEADER, IDEMPOTENCY_KEY_HEADER, validate_idempotency_key,
+};
+pub use zeo_security::origin::verify_request_origin;
+pub use zeo_security::session::{
+    EdgeAssertionError, SESSION_COOKIE_NAME, build_clear_session_cookie, build_session_cookie,
+    parse_session_cookie_value, verify_csrf_token_hash, verify_edge_assertion_payload,
+};
 use zeo_security::{OwnerId, Principal, RequestId};
 
 use crate::clock::{current_unix_secs, utc_now_iso8601, utc_offset_iso8601};
@@ -22,21 +19,6 @@ use crate::config::{AppConfig, AppEnv};
 use crate::db::Database;
 use crate::error::AppError;
 use crate::repositories::auth_repo;
-
-type HmacSha256 = Hmac<Sha256>;
-
-/// Cookie carrying the opaque server-side session token.
-pub const SESSION_COOKIE_NAME: &str = "zeo_session";
-/// Request header carrying the per-session CSRF token on state-changing requests.
-pub const CSRF_HEADER_NAME: &str = "x-csrf-token";
-/// Request header carrying the idempotency key on retryable mutating endpoints.
-pub const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
-/// Request header carrying the edge assertion HMAC signature (hex SHA-256).
-pub const EDGE_SIGNATURE_HEADER: &str = "x-zeo-edge-signature";
-/// Maximum clock skew tolerated for edge assertion timestamps.
-const EDGE_TIMESTAMP_MAX_SKEW_SECS: u64 = 60;
-/// Domain separation label for CSRF token derivation.
-const CSRF_DERIVATION_CONTEXT: &[u8] = b"zeo-csrf-v1";
 
 /// Verified caller session resolved from cookie + SQLite.
 #[derive(Debug, Clone)]
@@ -59,32 +41,14 @@ pub struct IssuedSession {
     pub expires_at: String,
 }
 
-/// Generate 256 bits of CSPRNG entropy encoded as unpadded base64url.
+/// Generate 256 bits of CSPRNG entropy encoded as unpadded `base64url` via `zeo-security`.
 pub fn generate_opaque_token() -> Result<String, &'static str> {
-    let mut bytes = [0u8; 32];
-    getrandom::getrandom(&mut bytes).map_err(|_| "OS CSPRNG unavailable")?;
-    Ok(URL_SAFE_NO_PAD.encode(bytes))
+    zeo_security::crypto::generate_opaque_token().map_err(|_| "OS CSPRNG unavailable")
 }
 
-/// Compute lowercase hex SHA-256 digest (re-exported from `zeo_engine::util`).
-pub use zeo_engine::util::sha256_hex;
-
-/// Derive a stable, tab-safe CSRF token strictly from the raw `HttpOnly` session cookie.
-///
-/// Reading SQLite alone yields only `SHA-256(raw_session_token)` and `SHA-256(csrf_token)`,
-/// so neither token can be reconstructed from a database snapshot.
+/// Derive a deterministic, tab-safe CSRF token from the raw `HttpOnly` session cookie via `zeo-security`.
 pub fn derive_csrf_token(raw_session_token: &str) -> Result<String, &'static str> {
-    let mut mac =
-        HmacSha256::new_from_slice(raw_session_token.as_bytes()).map_err(|_| "invalid hmac key")?;
-    mac.update(CSRF_DERIVATION_CONTEXT);
-    let tag = mac.finalize().into_bytes();
-    Ok(URL_SAFE_NO_PAD.encode(tag))
-}
-
-/// Constant-time comparison for UTF-8 token or hex signature strings.
-#[must_use]
-pub fn constant_time_eq(left: &str, right: &str) -> bool {
-    left.as_bytes().ct_eq(right.as_bytes()).into()
+    zeo_security::session::derive_csrf_token(raw_session_token).map_err(|_| "invalid hmac key")
 }
 
 /// Issue and persist a fresh server-side session for `owner_id`.
@@ -118,30 +82,6 @@ pub async fn issue_session(
     })
 }
 
-/// Format a `Set-Cookie` header value establishing `zeo_session`.
-#[must_use]
-pub fn build_session_cookie(raw_token: &str, max_age_secs: u64, secure: bool) -> String {
-    if secure {
-        format!(
-            "{SESSION_COOKIE_NAME}={raw_token}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age={max_age_secs}"
-        )
-    } else {
-        format!(
-            "{SESSION_COOKIE_NAME}={raw_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}"
-        )
-    }
-}
-
-/// Format a `Set-Cookie` header value clearing `zeo_session` on logout.
-#[must_use]
-pub fn build_clear_session_cookie(secure: bool) -> String {
-    if secure {
-        format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0")
-    } else {
-        format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
-    }
-}
-
 /// Extract the `zeo_session` token value from HTTP `Cookie` headers.
 #[must_use]
 pub fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
@@ -149,14 +89,8 @@ pub fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
         let Ok(raw) = header_value.to_str() else {
             continue;
         };
-        for pair in raw.split(';') {
-            let trimmed = pair.trim();
-            if let Some(value) = trimmed.strip_prefix(&format!("{SESSION_COOKIE_NAME}=")) {
-                let token = value.trim();
-                if !token.is_empty() && token.len() <= 256 {
-                    return Some(token.to_owned());
-                }
-            }
+        if let Some(token) = parse_session_cookie_value(raw) {
+            return Some(token);
         }
     }
     None
@@ -220,86 +154,37 @@ pub async fn authenticate_session(
     })
 }
 
-/// Enforce `Origin` (same-origin) and constant-time `X-CSRF-Token` validation.
-///
-/// Outside production, if `PUBLIC_ORIGIN` is a loopback HTTP origin (`127.0.0.1:<port>`
-/// or `localhost:<port>`), its matching loopback twin on the exact same scheme and port
-/// is also permitted so local dev works seamlessly on either URL without weakening CSRF.
+/// Enforce `Origin` (same-origin) and constant-time `X-CSRF-Token` validation via `zeo-security`.
 pub fn verify_csrf_and_origin(
     config: &AppConfig,
     session: &AuthSession,
     headers: &HeaderMap,
     request_id: &RequestId,
 ) -> Result<(), AppError> {
-    match headers.get(ORIGIN).and_then(|v| v.to_str().ok()) {
-        Some(origin) => {
-            let allowed = config.public_origin.as_deref();
-            if allowed.is_none_or(|expected| {
-                !is_origin_allowed(origin.trim(), expected.trim(), config.env)
-            }) {
-                return Err(AppError::CsrfFailed {
-                    request_id: request_id.clone(),
-                });
-            }
-        }
-        None => {
-            if config.env == AppEnv::Production {
-                return Err(AppError::CsrfFailed {
-                    request_id: request_id.clone(),
-                });
-            }
-        }
+    let origin = headers.get(ORIGIN).and_then(|v| v.to_str().ok());
+    if !verify_request_origin(
+        origin,
+        config.public_origin.as_deref(),
+        config.env == AppEnv::Production,
+    ) {
+        return Err(AppError::CsrfFailed {
+            request_id: request_id.clone(),
+        });
     }
 
-    let Some(provided) = headers
-        .get(CSRF_HEADER_NAME)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
+    let Some(provided) = headers.get(CSRF_HEADER_NAME).and_then(|v| v.to_str().ok()) else {
         return Err(AppError::CsrfFailed {
             request_id: request_id.clone(),
         });
     };
 
-    let provided_hash = sha256_hex(provided.as_bytes());
-    if !constant_time_eq(&provided_hash, &session.csrf_token_hash) {
+    if !verify_csrf_token_hash(provided, &session.csrf_token_hash) {
         return Err(AppError::CsrfFailed {
             request_id: request_id.clone(),
         });
     }
 
     Ok(())
-}
-
-fn is_origin_allowed(origin: &str, expected: &str, env: AppEnv) -> bool {
-    if constant_time_eq(origin, expected) {
-        return true;
-    }
-    if env == AppEnv::Production {
-        return false;
-    }
-    if let (Some(port_a), Some(port_b)) = (loopback_http_port(origin), loopback_http_port(expected))
-    {
-        return port_a == port_b;
-    }
-    false
-}
-
-fn loopback_http_port(origin: &str) -> Option<&str> {
-    let rest = origin.strip_prefix("http://")?;
-    let host_port = rest
-        .strip_prefix("127.0.0.1")
-        .or_else(|| rest.strip_prefix("localhost"))?;
-    if host_port.is_empty() {
-        return Some("80");
-    }
-    let port = host_port.strip_prefix(':')?;
-    if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
-        Some(port)
-    } else {
-        None
-    }
 }
 
 /// Verify an HMAC-SHA256 signed edge assertion from the OIDC-terminating reverse proxy.
@@ -317,56 +202,33 @@ pub fn verify_edge_assertion(
         });
     };
 
-    let now = current_unix_secs();
-    if now.abs_diff(timestamp_unix) > EDGE_TIMESTAMP_MAX_SKEW_SECS {
-        return Err(AppError::AuthRequired {
-            request_id: request_id.clone(),
-        });
-    }
-
-    if let Some(allowlisted) = &config.allowed_owner_subject
-        && !constant_time_eq(subject.trim(), allowlisted.trim())
-    {
-        return Err(AppError::AuthRequired {
-            request_id: request_id.clone(),
-        });
-    }
-
-    let Some(signature_hex) = headers
+    let signature_hex = headers
         .get(EDGE_SIGNATURE_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return Err(AppError::AuthRequired {
-            request_id: request_id.clone(),
-        });
-    };
+        .and_then(|v| v.to_str().ok());
 
-    let canonical = format!(
-        "{}:{}:{}",
-        subject.trim(),
-        display_name.trim(),
-        timestamp_unix
-    );
-    let mut mac =
-        HmacSha256::new_from_slice(secret.expose().as_bytes()).map_err(|_| AppError::Internal {
+    verify_edge_assertion_payload(
+        secret.expose_str(),
+        config.allowed_owner_subject.as_deref(),
+        signature_hex,
+        subject,
+        display_name,
+        timestamp_unix,
+        current_unix_secs(),
+    )
+    .map_err(|err| match err {
+        EdgeAssertionError::InvalidSecretKey => AppError::Internal {
             request_id: request_id.clone(),
-            reason: "invalid edge assertion hmac key".to_owned(),
-        })?;
-    mac.update(canonical.as_bytes());
-    let expected_hex = hex::encode(mac.finalize().into_bytes());
-
-    if !constant_time_eq(&expected_hex, &signature_hex.to_ascii_lowercase()) {
-        return Err(AppError::AuthRequired {
+            reason: err.to_string(),
+        },
+        EdgeAssertionError::TimestampSkewExceeded
+        | EdgeAssertionError::SubjectNotAllowlisted
+        | EdgeAssertionError::InvalidSignature => AppError::AuthRequired {
             request_id: request_id.clone(),
-        });
-    }
-
-    Ok(())
+        },
+    })
 }
 
-/// Extract and validate an inbound `Idempotency-Key` header (8..=128 ASCII chars).
+/// Extract and validate an inbound `Idempotency-Key` header via `zeo-security`.
 pub fn extract_idempotency_key(
     headers: &HeaderMap,
     request_id: &RequestId,
@@ -374,62 +236,13 @@ pub fn extract_idempotency_key(
     let Some(raw) = headers
         .get(IDEMPOTENCY_KEY_HEADER)
         .and_then(|v| v.to_str().ok())
-        .map(str::trim)
     else {
         return Err(AppError::InvalidRequest {
             request_id: request_id.clone(),
         });
     };
 
-    if raw.len() < 8
-        || raw.len() > 128
-        || !raw
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
-    {
-        return Err(AppError::InvalidRequest {
-            request_id: request_id.clone(),
-        });
-    }
-
-    Ok(raw.to_owned())
-}
-
-#[cfg(test)]
-mod origin_tests {
-    use super::*;
-
-    #[test]
-    fn dev_allows_matching_loopback_twin_and_blocks_other_origins_and_ports() {
-        assert!(is_origin_allowed(
-            "http://localhost:3000",
-            "http://127.0.0.1:3000",
-            AppEnv::Development
-        ));
-        assert!(is_origin_allowed(
-            "http://127.0.0.1:3000",
-            "http://localhost:3000",
-            AppEnv::Development
-        ));
-        assert!(!is_origin_allowed(
-            "http://localhost:3001",
-            "http://127.0.0.1:3000",
-            AppEnv::Development
-        ));
-        assert!(!is_origin_allowed(
-            "https://evil.example",
-            "http://127.0.0.1:3000",
-            AppEnv::Development
-        ));
-        assert!(!is_origin_allowed(
-            "http://localhost:3000",
-            "http://127.0.0.1:3000",
-            AppEnv::Production
-        ));
-        assert!(is_origin_allowed(
-            "https://zeo.example",
-            "https://zeo.example",
-            AppEnv::Production
-        ));
-    }
+    validate_idempotency_key(raw).map_err(|_| AppError::InvalidRequest {
+        request_id: request_id.clone(),
+    })
 }

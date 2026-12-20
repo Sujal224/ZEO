@@ -1,6 +1,6 @@
 [package]
 name = "zeo-security"
-description = "Shared security primitives, opaque identifiers, redaction, and deny-by-default policies for ZEO."
+description = "Shared security primitives, cryptography, session/CSRF/origin verification, opaque identifiers, redaction, and deny-by-default AI policies for ZEO."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+base64.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+hmac.workspace = true
 serde.workspace = true
+sha2.workspace = true
+subtle.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 

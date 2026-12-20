@@ -8,6 +8,7 @@
 
 pub mod compiler;
 pub mod executor;
+pub mod finance;
 pub mod formula;
 pub mod importer;
 pub mod planner;
@@ -16,7 +17,6 @@ pub mod workbook;
 
 mod cross_sheet_types;
 mod error;
-mod finance;
 mod limits;
 pub mod result;
 mod types;
@@ -28,6 +28,11 @@ pub use cross_sheet_types::{
     WORKBOOK_COMPILER_VERSION, WORKBOOK_PLAN_VERSION, WorkbookAnalysisPlan, WorkbookAnalysisResult,
 };
 pub use error::AnalyticsError;
+pub use finance::{
+    CalculationProvenance, FinancialAssumptions, FinancialMetric, FinancialMetricKind,
+    FinancialMetricValue, FinancialSummary, MissingAssumption, RoundingMode, SafeIntJson,
+    SensitivityTable,
+};
 pub use formula::{
     FormulaCellRecord, FormulaColumnStatus, FormulaDependencyEdge, FormulaDependencyGraph,
     FormulaEvalStatus, FormulaExpression,

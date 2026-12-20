@@ -1,8 +1,8 @@
-//! Redaction wrapper preventing accidental secret leakage in logs and errors.
+//! Redaction wrapper preventing accidental secret leakage in logs, traces, and errors.
 
 use std::fmt;
 
-/// Holds a sensitive value whose `Debug` and `Display` implementations are always redacted.
+/// Holds a sensitive value whose `Debug` and `Display` implementations always emit `[REDACTED]`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Redacted<T>(T);
 
@@ -13,10 +13,18 @@ impl<T> Redacted<T> {
         Self(value)
     }
 
-    /// Explicitly borrow the inner value at the narrow point of use.
+    /// Explicitly borrow the inner value at the narrow point of authorized use.
     #[must_use]
     pub const fn expose(&self) -> &T {
         &self.0
+    }
+}
+
+impl Redacted<String> {
+    /// Borrow the inner secret as a `&str` at the narrow point of authorized use.
+    #[must_use]
+    pub fn expose_str(&self) -> &str {
+        self.0.as_str()
     }
 }
 
