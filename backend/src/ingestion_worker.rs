@@ -15,7 +15,11 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use zeo_engine::analytics::AnalyticsLimits;
-use zeo_engine::analytics::importer::{build_snapshot_sqlite, import_csv, import_xlsx};
+use zeo_engine::analytics::importer::{import_workbook_csv, import_workbook_xlsx};
+use zeo_engine::analytics::workbook::{
+    WORKBOOK_SCHEMA_VERSION, WORKBOOK_SNAPSHOT_FORMAT, build_workbook_schema,
+    build_workbook_snapshot_sqlite,
+};
 use zeo_engine::embeddings::{Embedder, EmbeddingError, validate_embedding_batch};
 use zeo_engine::ingestion::chunker::{chunk_segments, manifest_hash};
 use zeo_engine::ingestion::parsers::parse_document;
@@ -23,10 +27,12 @@ use zeo_engine::ingestion::{IngestionKind, IngestionLimits};
 use zeo_engine::util::sha256_hex;
 
 use crate::blob_store::{BlobStore, BlobStoreError, generate_blob_key};
-use crate::clock::utc_now_iso8601;
 use crate::db::Database;
 use crate::http_embedder::is_slow_network_reason;
 use crate::knowledge::{KnowledgeChunk, KnowledgeStore};
+use crate::repositories::documents_repo::{
+    self, SaveDatasetSheetParams, SaveWorkbookRevisionParams,
+};
 use crate::repositories::jobs_repo::{self, PublishRevisionParams};
 use uuid::Uuid;
 
@@ -554,8 +560,8 @@ async fn execute_spreadsheet_job(
     let parse_limits = analytics_limits.clone();
 
     let imported = tokio::task::spawn_blocking(move || match kind {
-        IngestionKind::Csv => import_csv(&bytes, &parse_limits),
-        IngestionKind::Xlsx => import_xlsx(&bytes, &parse_limits),
+        IngestionKind::Csv => import_workbook_csv(&bytes, &parse_limits),
+        IngestionKind::Xlsx => import_workbook_xlsx(&bytes, &parse_limits),
         _ => Err(
             zeo_engine::analytics::AnalyticsError::MalformedSpreadsheet {
                 reason: "unexpected non-spreadsheet kind".to_owned(),
@@ -564,8 +570,8 @@ async fn execute_spreadsheet_job(
     })
     .await;
 
-    let sheets = match imported {
-        Ok(Ok(s)) => s,
+    let workbook = match imported {
+        Ok(Ok(wb)) => wb,
         Ok(Err(err)) => {
             let code = err.error_code();
             let _ = jobs_repo::fail_or_retry_job(
@@ -605,10 +611,8 @@ async fn execute_spreadsheet_job(
         }
     };
 
-    let total_rows: i64 = sheets
-        .iter()
-        .map(|s| i64::try_from(s.schema.row_count).unwrap_or(0))
-        .sum();
+    let total_rows_u64: u64 = workbook.sheets.iter().map(|s| s.schema.row_count).sum();
+    let total_rows = i64::try_from(total_rows_u64).unwrap_or(0);
 
     let _ = jobs_repo::update_revision_stage(
         db.pool(),
@@ -621,49 +625,11 @@ async fn execute_spreadsheet_job(
     )
     .await;
 
-    let mut stored_keys: Vec<String> = Vec::with_capacity(sheets.len());
-    let mut manifest_input = String::new();
-    let now = utc_now_iso8601();
-
-    for sheet in &sheets {
-        let sealed = match build_snapshot_sqlite(sheet).await {
-            Ok(snap) => snap,
-            Err(_) => {
-                for key in &stored_keys {
-                    let _ = blobs.delete(key).await;
-                }
-                let _ = jobs_repo::fail_or_retry_job(
-                    db.pool(),
-                    &job.job_id,
-                    &job.lease_token,
-                    &job.revision_id,
-                    job.attempts,
-                    job.max_attempts,
-                    "SNAPSHOT_BUILD_FAILED",
-                    false,
-                    "failed",
-                )
-                .await;
-                return Ok(WorkerStepResult::Failed {
-                    job_id: job.job_id.clone(),
-                    error_code: "SNAPSHOT_BUILD_FAILED".to_owned(),
-                });
-            }
-        };
-
-        let snap_key = generate_blob_key("snap");
-        if blobs
-            .put_bytes(
-                &snap_key,
-                &sealed.sqlite_bytes,
-                analytics_limits.max_snapshot_bytes,
-            )
-            .await
-            .is_err()
-        {
-            for key in &stored_keys {
-                let _ = blobs.delete(key).await;
-            }
+    // Build ONE immutable sealed SQLite snapshot containing all visible sheets (`s1`, `s2`, ...)
+    // and reopen read-only to verify tables, columns, and row counts before persistence.
+    let sealed = match build_workbook_snapshot_sqlite(&workbook.sheets).await {
+        Ok(snap) => snap,
+        Err(_) => {
             let _ = jobs_repo::fail_or_retry_job(
                 db.pool(),
                 &job.job_id,
@@ -671,50 +637,125 @@ async fn execute_spreadsheet_job(
                 &job.revision_id,
                 job.attempts,
                 job.max_attempts,
-                "BLOB_IO_ERROR",
-                true,
+                "SNAPSHOT_BUILD_FAILED",
+                false,
                 "failed",
             )
             .await;
             return Ok(WorkerStepResult::Failed {
                 job_id: job.job_id.clone(),
-                error_code: "BLOB_IO_ERROR".to_owned(),
+                error_code: "SNAPSHOT_BUILD_FAILED".to_owned(),
             });
         }
-        stored_keys.push(snap_key.clone());
-        manifest_input.push_str(&sealed.sha256_hex);
-        manifest_input.push('\n');
+    };
 
+    let snap_key = generate_blob_key("snap");
+    if blobs
+        .put_bytes(
+            &snap_key,
+            &sealed.sqlite_bytes,
+            analytics_limits.max_snapshot_bytes,
+        )
+        .await
+        .is_err()
+    {
+        let _ = jobs_repo::fail_or_retry_job(
+            db.pool(),
+            &job.job_id,
+            &job.lease_token,
+            &job.revision_id,
+            job.attempts,
+            job.max_attempts,
+            "BLOB_IO_ERROR",
+            true,
+            "failed",
+        )
+        .await;
+        return Ok(WorkerStepResult::Failed {
+            job_id: job.job_id.clone(),
+            error_code: "BLOB_IO_ERROR".to_owned(),
+        });
+    }
+
+    let workbook_id = format!("wb_{}", Uuid::new_v4().simple());
+    let wb_schema = build_workbook_schema(
+        &workbook_id,
+        &workbook.source_kind,
+        &workbook.date_system,
+        workbook.hidden_sheet_count,
+        &workbook.warnings,
+        &workbook.sheets,
+    );
+    let manifest_json = serde_json::to_string(&wb_schema).unwrap_or_else(|_| "{}".to_owned());
+    let wb_warnings_json =
+        serde_json::to_string(&workbook.warnings).unwrap_or_else(|_| "[]".to_owned());
+
+    let mut owned_sheets = Vec::with_capacity(workbook.sheets.len());
+    for (idx, sheet) in workbook.sheets.iter().enumerate() {
         let dataset_id = format!("ds_{}", Uuid::new_v4().simple());
         let schema_json = serde_json::to_string(&sheet.schema).unwrap_or_else(|_| "{}".to_owned());
         let warnings_json =
             serde_json::to_string(&sheet.warnings).unwrap_or_else(|_| "[]".to_owned());
         let row_count = i64::try_from(sheet.schema.row_count).unwrap_or(0);
-
-        sqlx::query(
-            "INSERT INTO datasets
-             (id, revision_id, owner_id, sheet_id, sheet_name, schema_json, snapshot_key, snapshot_hash, row_count, warnings_json, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(revision_id, sheet_id) DO UPDATE SET
-               schema_json = excluded.schema_json,
-               snapshot_key = excluded.snapshot_key,
-               snapshot_hash = excluded.snapshot_hash,
-               row_count = excluded.row_count,
-               warnings_json = excluded.warnings_json",
+        let sheet_index = i64::try_from(idx).unwrap_or(0);
+        owned_sheets.push((
+            dataset_id,
+            sheet.schema.sheet_id.as_str(),
+            sheet_index,
+            sheet.schema.sheet_name.as_str(),
+            schema_json,
+            row_count,
+            warnings_json,
+        ));
+    }
+    let sheet_params: Vec<SaveDatasetSheetParams<'_>> = owned_sheets
+        .iter()
+        .map(
+            |(
+                dataset_id,
+                sheet_id,
+                sheet_index,
+                sheet_name,
+                schema_json,
+                row_count,
+                warnings_json,
+            )| {
+                SaveDatasetSheetParams {
+                    dataset_id,
+                    sheet_id,
+                    sheet_index: *sheet_index,
+                    sheet_name,
+                    schema_json,
+                    row_count: *row_count,
+                    warnings_json,
+                }
+            },
         )
-        .bind(&dataset_id)
-        .bind(&job.revision_id)
-        .bind(job.owner_id.to_string())
-        .bind(&sheet.schema.sheet_id)
-        .bind(&sheet.schema.sheet_name)
-        .bind(&schema_json)
-        .bind(&snap_key)
-        .bind(&sealed.sha256_hex)
-        .bind(row_count)
-        .bind(&warnings_json)
-        .bind(&now)
-        .execute(db.pool())
-        .await?;
+        .collect();
+
+    if let Err(err) = documents_repo::save_workbook_revision_datasets(
+        db.pool(),
+        SaveWorkbookRevisionParams {
+            workbook_id: &workbook_id,
+            revision_id: &job.revision_id,
+            owner_id: job.owner_id,
+            schema_version: i64::from(WORKBOOK_SCHEMA_VERSION),
+            snapshot_format: WORKBOOK_SNAPSHOT_FORMAT,
+            snapshot_key: &snap_key,
+            snapshot_hash: &sealed.sha256_hex,
+            date_system: &workbook.date_system,
+            hidden_sheet_count: i64::from(workbook.hidden_sheet_count),
+            total_row_count: total_rows,
+            has_formulas: wb_schema.has_formulas,
+            warnings_json: &wb_warnings_json,
+            manifest_json: &manifest_json,
+            sheets: &sheet_params,
+        },
+    )
+    .await
+    {
+        let _ = blobs.delete(&snap_key).await;
+        return Err(repo_to_sqlx(err));
     }
 
     let _ = jobs_repo::update_revision_stage(
@@ -728,7 +769,7 @@ async fn execute_spreadsheet_job(
     )
     .await;
 
-    let manifest = sha256_hex(manifest_input.as_bytes());
+    let manifest = sha256_hex(format!("{}\n{}", sealed.sha256_hex, manifest_json).as_bytes());
     let published = jobs_repo::publish_revision_atomic(
         db.pool(),
         PublishRevisionParams {
@@ -750,9 +791,7 @@ async fn execute_spreadsheet_job(
     .map_err(repo_to_sqlx)?;
 
     if !published {
-        for key in &stored_keys {
-            let _ = blobs.delete(key).await;
-        }
+        let _ = blobs.delete(&snap_key).await;
         return Ok(WorkerStepResult::AbortedStaleLease {
             job_id: job.job_id.clone(),
         });

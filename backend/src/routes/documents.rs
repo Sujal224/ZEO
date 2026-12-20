@@ -13,7 +13,7 @@ use crate::auth::{
 use crate::blob_store::{BlobStatus, BlobStoreError, generate_blob_key};
 use crate::error::AppError;
 use crate::repositories::documents_repo::{
-    self, DatasetSchemaView, DocumentStatusView, DocumentSummary,
+    self, DatasetSchemaView, DocumentStatusView, DocumentSummary, WorkbookMetadataView,
 };
 use crate::repositories::jobs_repo::{
     self, DeadLetterJobView, EnqueueUploadOutcome, EnqueueUploadParams,
@@ -34,7 +34,10 @@ pub struct DocumentsListResponse {
 #[derive(Debug, Serialize)]
 pub struct DocumentSchemaResponse {
     pub document_id: String,
+    pub workbook: Option<WorkbookMetadataView>,
     pub sheets: Vec<DatasetSchemaView>,
+    pub relationships: Vec<serde_json::Value>,
+    pub warnings: Vec<String>,
 }
 
 /// Response returned by `DELETE /api/v1/documents/{id}`.
@@ -111,13 +114,17 @@ pub async fn get_document_schema(
         return Err(AppError::DependencyUnavailable { request_id });
     };
 
-    let sheets = documents_repo::get_dataset_schemas(db.pool(), session.owner_id, &document_id)
-        .await
-        .map_err(|err| map_repo_error(err, &request_id))?;
+    let bundle =
+        documents_repo::get_document_schema_bundle(db.pool(), session.owner_id, &document_id)
+            .await
+            .map_err(|err| map_repo_error(err, &request_id))?;
 
     Ok(Json(DocumentSchemaResponse {
         document_id,
-        sheets,
+        workbook: bundle.workbook,
+        sheets: bundle.sheets,
+        relationships: Vec::new(),
+        warnings: bundle.warnings,
     }))
 }
 
@@ -388,6 +395,9 @@ pub async fn reindex_document(
     let kind = IngestionKind::parse(&doc_status.kind).map_err(|_| AppError::UnsupportedFormat {
         request_id: request_id.clone(),
     })?;
+    if kind.is_spreadsheet() && !matches!(state.blob_status().await, BlobStatus::Ready) {
+        return Err(AppError::DependencyUnavailable { request_id });
+    }
     let parser_profile = kind.parser_profile();
     let request_digest = sha256_hex(
         serde_json::json!({

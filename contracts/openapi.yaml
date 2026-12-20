@@ -202,12 +202,18 @@ paths:
 
   /api/v1/documents/{id}/schema:
     get:
-      summary: Return dataset sheet schemas for the active document revision
+      summary: Return workbook discovery metadata, ordered visible sheet schemas, relationships, and warnings for the active document revision
       parameters:
         - $ref: "#/components/parameters/ResourceId"
       responses:
         "200":
-          description: Dataset schema previews
+          description: >
+            Returns document_id, optional workbook metadata (workbook_id, revision_id,
+            revision_number, schema_version, snapshot_format, date_system, sheet_count,
+            hidden_sheet_count, total_row_count, has_formulas, warnings,
+            legacy_upgrade_available), sheets ordered by sheet_index (each carrying
+            workbook_id, sheet_index, snapshot_format), relationships (empty until 4.5.2),
+            and workbook warnings.
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -215,7 +221,7 @@ paths:
 
   /api/v1/documents/{id}/reindex:
     post:
-      summary: Stage a new document revision and durable ingestion job
+      summary: Stage a new document revision and durable ingestion job (also upgrades legacy single-sheet spreadsheet snapshots from the original blob while retaining the prior active revision on failure)
       parameters:
         - $ref: "#/components/parameters/ResourceId"
         - $ref: "#/components/parameters/CsrfToken"
@@ -387,11 +393,15 @@ paths:
   /api/v1/chat:
     post:
       description: >
-        Auto, analytics and mixed accept a single CSV or single-sheet XLSX.
+        Auto, analytics and mixed accept a single CSV or multi-sheet XLSX workbook.
+        Optional sheet_ids scopes analysis to explicit visible sheets (s1, s2, ...).
+        Without sheet_ids, multi-sheet workbooks auto-select only an unambiguous match
+        and otherwise return a clarification listing visible sheets.
         Use a named aggregate and optional grouping and calendar year.
         In mixed questions separate the calculation and document question with a semicolon.
         Unknown filters and ambiguous columns produce a clarification.
-        A spreadsheet citation, table and optional chart share one result_id.
+        Streams workbook.resolved before spreadsheet citation, table and optional chart,
+        which share one result_id.
         Table includes columns (key, label, type, optional currency and minorUnitDigits),
         rows, truncated, rowsMatched, provenance and optional amountsCounted and
         totalMinorUnits. Integers outside the safe JavaScript range are decimal strings.
@@ -667,6 +677,12 @@ components:
           maxItems: 32
           items:
             type: string
+        sheet_ids:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            pattern: "^s[0-9]+$"
         model:
           type: string
           enum: [auto, primary, alternate]

@@ -42,14 +42,42 @@ pub struct DocumentStatusView {
     pub updated_at: String,
 }
 
+/// Workbook-level discovery metadata returned by `GET /api/v1/documents/{id}/schema`.
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkbookMetadataView {
+    pub workbook_id: Option<String>,
+    pub revision_id: String,
+    pub revision_number: i64,
+    pub schema_version: i64,
+    pub snapshot_format: String,
+    pub date_system: String,
+    pub sheet_count: i64,
+    pub hidden_sheet_count: i64,
+    pub total_row_count: i64,
+    pub has_formulas: bool,
+    pub warnings: Vec<String>,
+    pub legacy_upgrade_available: bool,
+}
+
+/// Complete active-revision schema discovery bundle returned to routes and chat services.
+#[derive(Debug, Clone)]
+pub struct DocumentSchemaBundle {
+    pub workbook: Option<WorkbookMetadataView>,
+    pub sheets: Vec<DatasetSchemaView>,
+    pub warnings: Vec<String>,
+}
+
 /// Dataset sheet schema preview returned by `GET /api/v1/documents/{id}/schema`.
 #[derive(Debug, Clone, Serialize)]
 pub struct DatasetSchemaView {
     pub dataset_id: String,
     pub document_id: String,
     pub revision_id: String,
+    pub workbook_id: Option<String>,
     pub sheet_id: String,
+    pub sheet_index: i64,
     pub sheet_name: String,
+    pub snapshot_format: String,
     pub row_count: i64,
     pub schema: Value,
     pub warnings: Value,
@@ -193,8 +221,20 @@ pub async fn get_dataset_schemas(
     owner_id: OwnerId,
     document_id: &str,
 ) -> Result<Vec<DatasetSchemaView>, RepoError> {
+    get_document_schema_bundle(pool, owner_id, document_id)
+        .await
+        .map(|bundle| bundle.sheets)
+}
+
+/// Fetch workbook metadata, ordered sheet schemas, and warnings for the active revision.
+pub async fn get_document_schema_bundle(
+    pool: &SqlitePool,
+    owner_id: OwnerId,
+    document_id: &str,
+) -> Result<DocumentSchemaBundle, RepoError> {
+    let owner_str = owner_id.to_string();
     let doc_row = sqlx::query(
-        "SELECT d.active_revision, r.id AS revision_id
+        "SELECT d.kind, d.active_revision, r.id AS revision_id
          FROM documents d
          LEFT JOIN revisions r
            ON r.document_id = d.id AND r.owner_id = d.owner_id AND r.revision_number = d.active_revision
@@ -202,7 +242,7 @@ pub async fn get_dataset_schemas(
          LIMIT 1",
     )
     .bind(document_id)
-    .bind(owner_id.to_string())
+    .bind(&owner_str)
     .fetch_optional(pool)
     .await?;
 
@@ -210,39 +250,229 @@ pub async fn get_dataset_schemas(
         return Err(RepoError::NotFound);
     };
 
+    let kind: String = doc_row.try_get("kind")?;
+    let active_revision: Option<i64> = doc_row.try_get("active_revision")?;
     let revision_id: Option<String> = doc_row.try_get("revision_id")?;
-    let Some(revision_id) = revision_id else {
+    let (Some(revision_number), Some(revision_id)) = (active_revision, revision_id) else {
         return Err(RepoError::SourceNotReady);
     };
 
     let rows = sqlx::query(
-        "SELECT id, sheet_id, sheet_name, schema_json, warnings_json, row_count
+        "SELECT id, workbook_id, sheet_id, sheet_index, sheet_name, snapshot_format,
+                schema_json, warnings_json, row_count
          FROM datasets
          WHERE revision_id = ? AND owner_id = ?
-         ORDER BY sheet_id ASC",
+         ORDER BY sheet_index ASC, sheet_id ASC",
     )
     .bind(&revision_id)
-    .bind(owner_id.to_string())
+    .bind(&owner_str)
     .fetch_all(pool)
     .await?;
 
-    let mut out = Vec::with_capacity(rows.len());
+    let mut sheets = Vec::with_capacity(rows.len());
     for row in rows {
         let schema_str: String = row.try_get("schema_json")?;
         let warnings_str: String = row.try_get("warnings_json")?;
-        out.push(DatasetSchemaView {
+        sheets.push(DatasetSchemaView {
             dataset_id: row.try_get("id")?,
             document_id: document_id.to_owned(),
             revision_id: revision_id.clone(),
+            workbook_id: row.try_get("workbook_id")?,
             sheet_id: row.try_get("sheet_id")?,
+            sheet_index: row.try_get("sheet_index")?,
             sheet_name: row.try_get("sheet_name")?,
+            snapshot_format: row.try_get("snapshot_format")?,
             row_count: row.try_get("row_count")?,
             schema: serde_json::from_str(&schema_str).unwrap_or(Value::Null),
             warnings: serde_json::from_str(&warnings_str).unwrap_or_else(|_| Value::Array(vec![])),
         });
     }
 
-    Ok(out)
+    let wb_row = sqlx::query(
+        "SELECT id, schema_version, snapshot_format, date_system, sheet_count,
+                hidden_sheet_count, total_row_count, has_formulas, warnings_json
+         FROM workbooks
+         WHERE revision_id = ? AND owner_id = ?
+         LIMIT 1",
+    )
+    .bind(&revision_id)
+    .bind(&owner_str)
+    .fetch_optional(pool)
+    .await?;
+
+    let (workbook, warnings) = if let Some(wb) = wb_row {
+        let snapshot_format: String = wb.try_get("snapshot_format")?;
+        let warnings_raw: String = wb.try_get("warnings_json")?;
+        let warnings: Vec<String> = serde_json::from_str(&warnings_raw).unwrap_or_default();
+        let legacy_upgrade_available = snapshot_format != "workbook-sqlite-v1"
+            || sheets
+                .iter()
+                .any(|s| s.snapshot_format != "workbook-sqlite-v1");
+        let meta = WorkbookMetadataView {
+            workbook_id: Some(wb.try_get("id")?),
+            revision_id,
+            revision_number,
+            schema_version: wb.try_get("schema_version")?,
+            snapshot_format,
+            date_system: wb.try_get("date_system")?,
+            sheet_count: wb.try_get("sheet_count")?,
+            hidden_sheet_count: wb.try_get("hidden_sheet_count")?,
+            total_row_count: wb.try_get("total_row_count")?,
+            has_formulas: wb.try_get::<i64, _>("has_formulas")? != 0,
+            warnings: warnings.clone(),
+            legacy_upgrade_available,
+        };
+        (Some(meta), warnings)
+    } else if matches!(kind.as_str(), "csv" | "xlsx") && !sheets.is_empty() {
+        let total_row_count = sheets.iter().map(|s| s.row_count).sum();
+        let has_formulas = sheets
+            .iter()
+            .any(|s| s.schema["has_formulas"].as_bool() == Some(true));
+        let date_system = sheets[0].schema["date_system"]
+            .as_str()
+            .unwrap_or("unknown")
+            .to_owned();
+        let meta = WorkbookMetadataView {
+            workbook_id: None,
+            revision_id,
+            revision_number,
+            schema_version: 1,
+            snapshot_format: "legacy-single-sheet-v1".to_owned(),
+            date_system,
+            sheet_count: i64::try_from(sheets.len()).unwrap_or(0),
+            hidden_sheet_count: 0,
+            total_row_count,
+            has_formulas,
+            warnings: Vec::new(),
+            legacy_upgrade_available: true,
+        };
+        (Some(meta), Vec::new())
+    } else {
+        (None, Vec::new())
+    };
+
+    Ok(DocumentSchemaBundle {
+        workbook,
+        sheets,
+        warnings,
+    })
+}
+
+/// Parameters for persisting one sheet dataset inside a workbook revision transaction.
+#[derive(Debug, Clone)]
+pub struct SaveDatasetSheetParams<'a> {
+    pub dataset_id: &'a str,
+    pub sheet_id: &'a str,
+    pub sheet_index: i64,
+    pub sheet_name: &'a str,
+    pub schema_json: &'a str,
+    pub row_count: i64,
+    pub warnings_json: &'a str,
+}
+
+/// Parameters for atomically persisting a sealed workbook manifest and all its sheet datasets.
+#[derive(Debug, Clone)]
+pub struct SaveWorkbookRevisionParams<'a> {
+    pub workbook_id: &'a str,
+    pub revision_id: &'a str,
+    pub owner_id: OwnerId,
+    pub schema_version: i64,
+    pub snapshot_format: &'a str,
+    pub snapshot_key: &'a str,
+    pub snapshot_hash: &'a str,
+    pub date_system: &'a str,
+    pub hidden_sheet_count: i64,
+    pub total_row_count: i64,
+    pub has_formulas: bool,
+    pub warnings_json: &'a str,
+    pub manifest_json: &'a str,
+    pub sheets: &'a [SaveDatasetSheetParams<'a>],
+}
+
+/// Atomically persist the `workbooks` manifest and every linked `datasets` row sharing
+/// the revision's single sealed `snapshot_key` and `snapshot_hash`.
+pub async fn save_workbook_revision_datasets(
+    pool: &SqlitePool,
+    params: SaveWorkbookRevisionParams<'_>,
+) -> Result<(), RepoError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let owner_str = params.owner_id.to_string();
+    let now = utc_now_iso8601();
+    let sheet_count = i64::try_from(params.sheets.len()).unwrap_or(0);
+    let has_formulas_i64 = i64::from(params.has_formulas);
+
+    sqlx::query(
+        "INSERT INTO workbooks
+         (id, revision_id, owner_id, schema_version, snapshot_format, snapshot_key, snapshot_hash,
+          date_system, sheet_count, hidden_sheet_count, total_row_count, has_formulas,
+          warnings_json, manifest_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(revision_id) DO UPDATE SET
+           id = excluded.id,
+           schema_version = excluded.schema_version,
+           snapshot_format = excluded.snapshot_format,
+           snapshot_key = excluded.snapshot_key,
+           snapshot_hash = excluded.snapshot_hash,
+           date_system = excluded.date_system,
+           sheet_count = excluded.sheet_count,
+           hidden_sheet_count = excluded.hidden_sheet_count,
+           total_row_count = excluded.total_row_count,
+           has_formulas = excluded.has_formulas,
+           warnings_json = excluded.warnings_json,
+           manifest_json = excluded.manifest_json",
+    )
+    .bind(params.workbook_id)
+    .bind(params.revision_id)
+    .bind(&owner_str)
+    .bind(params.schema_version)
+    .bind(params.snapshot_format)
+    .bind(params.snapshot_key)
+    .bind(params.snapshot_hash)
+    .bind(params.date_system)
+    .bind(sheet_count)
+    .bind(params.hidden_sheet_count)
+    .bind(params.total_row_count)
+    .bind(has_formulas_i64)
+    .bind(params.warnings_json)
+    .bind(params.manifest_json)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    // Remove any stale dataset rows from an earlier failed attempt on this same staged revision.
+    sqlx::query("DELETE FROM datasets WHERE revision_id = ? AND owner_id = ?")
+        .bind(params.revision_id)
+        .bind(&owner_str)
+        .execute(&mut *tx)
+        .await?;
+
+    for sheet in params.sheets {
+        sqlx::query(
+            "INSERT INTO datasets
+             (id, revision_id, owner_id, workbook_id, sheet_id, sheet_index, sheet_name,
+              snapshot_format, schema_json, snapshot_key, snapshot_hash, row_count, warnings_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(sheet.dataset_id)
+        .bind(params.revision_id)
+        .bind(&owner_str)
+        .bind(params.workbook_id)
+        .bind(sheet.sheet_id)
+        .bind(sheet.sheet_index)
+        .bind(sheet.sheet_name)
+        .bind(params.snapshot_format)
+        .bind(sheet.schema_json)
+        .bind(params.snapshot_key)
+        .bind(params.snapshot_hash)
+        .bind(sheet.row_count)
+        .bind(sheet.warnings_json)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Tombstone an owner-scoped document idempotently and cancel dependent active runs.
@@ -398,6 +628,8 @@ pub async fn resolve_authorized_revisions(
 /// Authorized dataset snapshot metadata and schema required for read-only query execution.
 #[derive(Debug, Clone)]
 pub struct AuthorizedDatasetSnapshot {
+    pub workbook_id: Option<String>,
+    pub snapshot_format: String,
     pub schema_json: String,
     pub snapshot_key: String,
     pub snapshot_hash: String,
@@ -415,7 +647,8 @@ pub async fn get_authorized_dataset_snapshot(
     revision_number: u32,
 ) -> Result<AuthorizedDatasetSnapshot, RepoError> {
     let row = sqlx::query(
-        "SELECT ds.schema_json, ds.snapshot_key, ds.snapshot_hash, ds.warnings_json
+        "SELECT ds.workbook_id, ds.snapshot_format, ds.schema_json, ds.snapshot_key,
+                ds.snapshot_hash, ds.warnings_json
          FROM datasets ds
          INNER JOIN revisions r ON r.id = ds.revision_id AND r.owner_id = ds.owner_id
          INNER JOIN documents d ON d.id = r.document_id AND d.owner_id = r.owner_id
@@ -439,6 +672,8 @@ pub async fn get_authorized_dataset_snapshot(
     };
 
     Ok(AuthorizedDatasetSnapshot {
+        workbook_id: row.try_get("workbook_id")?,
+        snapshot_format: row.try_get("snapshot_format")?,
         schema_json: row.try_get("schema_json")?,
         snapshot_key: row.try_get("snapshot_key")?,
         snapshot_hash: row.try_get("snapshot_hash")?,

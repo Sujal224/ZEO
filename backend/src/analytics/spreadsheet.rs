@@ -1,9 +1,10 @@
-//! Spreadsheet chat service operating on a single pinned sheet and never forwarding cells to a model.
+//! Spreadsheet chat service operating on one visible sheet within an authorized workbook
+//! revision and never forwarding raw cells to a model.
 
 use crate::{
     auth::sha256_hex,
     repositories::{
-        documents_repo::{self, AuthorizedRevision},
+        documents_repo::{self, AuthorizedRevision, DocumentSchemaBundle},
         runs_repo::{self, NewRunSource},
     },
     state::AppState,
@@ -12,7 +13,12 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use zeo_engine::{
     EngineRequest, OutcomeKind, OutputKind,
-    analytics::{DatasetSheetSchema, planner::plan_question, result::render},
+    analytics::{
+        DatasetSheetSchema,
+        planner::plan_question,
+        result::render,
+        workbook::{SheetCandidate, SheetSelection, resolve_visible_sheet},
+    },
 };
 use zeo_security::RequestId;
 
@@ -25,39 +31,161 @@ pub(crate) struct Answer {
     pub reference: Option<String>,
 }
 
-fn clarify(message: &str) -> Answer {
+fn clarify(message: &str, mut frames: Vec<Value>) -> Answer {
+    frames.retain(|f| !f.is_null());
     Answer {
-        frames: vec![],
+        frames,
         text: message.into(),
         outcome: OutcomeKind::Clarification,
         reference: None,
     }
 }
 
+fn workbook_resolved_frame(
+    doc: &AuthorizedRevision,
+    bundle: &DocumentSchemaBundle,
+    selected_sheet_ids: &[String],
+) -> Value {
+    let sheets: Vec<Value> = bundle
+        .sheets
+        .iter()
+        .map(|s| {
+            json!({
+                "sheet_id": s.sheet_id,
+                "sheet_name": s.sheet_name,
+                "sheet_index": s.sheet_index,
+                "row_count": s.row_count,
+            })
+        })
+        .collect();
+    let (workbook_id, snapshot_format, hidden_sheet_count) = match bundle.workbook.as_ref() {
+        Some(wb) => (
+            wb.workbook_id.clone(),
+            wb.snapshot_format.clone(),
+            wb.hidden_sheet_count,
+        ),
+        None => (None, "legacy-single-sheet-v1".to_owned(), 0),
+    };
+    json!({
+        "type": "workbook.resolved",
+        "document_id": doc.document_id,
+        "revision": doc.revision_number,
+        "workbook_id": workbook_id,
+        "snapshot_format": snapshot_format,
+        "selected_sheet_ids": selected_sheet_ids,
+        "hidden_sheet_count": hidden_sheet_count,
+        "sheets": sheets,
+        "warnings": bundle.warnings,
+    })
+}
+
+fn visible_sheet_list(bundle: &DocumentSchemaBundle) -> String {
+    bundle
+        .sheets
+        .iter()
+        .map(|s| format!("{} ({})", s.sheet_name, s.sheet_id))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub(crate) async fn answer(
     state: &AppState,
     req: &EngineRequest,
     sheets: &[&AuthorizedRevision],
+    selected_sheet_ids: &[String],
     mixed: bool,
     cancel: CancellationToken,
 ) -> Result<Answer, ()> {
     let [doc] = sheets else {
-        return Ok(clarify("Please select one spreadsheet to analyze."));
+        return Ok(clarify("Please select one spreadsheet to analyze.", vec![]));
     };
     let pool = state.db.as_ref().ok_or(())?.pool();
     let owner = req.scope.owner_id;
-    let datasets = documents_repo::get_dataset_schemas(pool, owner, &doc.document_id)
+    let bundle = documents_repo::get_document_schema_bundle(pool, owner, &doc.document_id)
         .await
         .map_err(|_| ())?;
-    let [ds] = datasets.as_slice() else {
+    if bundle.sheets.is_empty() {
         return Ok(clarify(
-            "Please upload the worksheet you want to analyze as a single sheet.",
+            "This workbook has no populated visible sheets to analyze.",
+            vec![workbook_resolved_frame(doc, &bundle, &[])],
         ));
-    };
-    if ds.revision_id != doc.revision_id {
+    }
+    if bundle
+        .sheets
+        .iter()
+        .any(|ds| ds.revision_id != doc.revision_id)
+    {
         return Err(());
     }
-    let schema: DatasetSheetSchema = serde_json::from_value(ds.schema.clone()).map_err(|_| ())?;
+
+    let question = req
+        .message
+        .split_once(';')
+        .filter(|_| mixed)
+        .map_or(req.message.as_str(), |(q, _)| q);
+
+    let parsed_schemas: Vec<DatasetSheetSchema> = bundle
+        .sheets
+        .iter()
+        .map(|ds| serde_json::from_value(ds.schema.clone()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| ())?;
+    let candidates: Vec<SheetCandidate<'_>> = bundle
+        .sheets
+        .iter()
+        .zip(parsed_schemas.iter())
+        .map(|(ds, schema)| SheetCandidate {
+            dataset_id: &ds.dataset_id,
+            sheet_id: &ds.sheet_id,
+            sheet_name: &ds.sheet_name,
+            schema,
+        })
+        .collect();
+
+    let selection = resolve_visible_sheet(
+        &candidates,
+        selected_sheet_ids,
+        question,
+        doc.revision_number,
+    );
+    let idx = match selection {
+        SheetSelection::Single(idx) => idx,
+        SheetSelection::MultipleSelected => {
+            return Ok(clarify(
+                "Please select one visible sheet to analyze right now. Cross-sheet comparisons and joins are coming next.",
+                vec![workbook_resolved_frame(doc, &bundle, selected_sheet_ids)],
+            ));
+        }
+        SheetSelection::UnknownRequested => {
+            let list = visible_sheet_list(&bundle);
+            return Ok(clarify(
+                &format!(
+                    "The requested sheet is not available in this workbook revision. Visible sheets: {list}."
+                ),
+                vec![workbook_resolved_frame(doc, &bundle, selected_sheet_ids)],
+            ));
+        }
+        SheetSelection::Ambiguous => {
+            let list = visible_sheet_list(&bundle);
+            return Ok(clarify(
+                &format!(
+                    "This workbook has multiple visible sheets: {list}. Please select the sheet you want to analyze."
+                ),
+                vec![workbook_resolved_frame(doc, &bundle, &[])],
+            ));
+        }
+        SheetSelection::Empty => {
+            return Ok(clarify(
+                "This workbook has no populated visible sheets to analyze.",
+                vec![workbook_resolved_frame(doc, &bundle, &[])],
+            ));
+        }
+    };
+
+    let ds = &bundle.sheets[idx];
+    let schema = &parsed_schemas[idx];
+    let resolved_frame = workbook_resolved_frame(doc, &bundle, std::slice::from_ref(&ds.sheet_id));
+
     if ds.warnings.as_array().is_some_and(|warnings| {
         warnings.iter().any(|v| {
             matches!(
@@ -68,17 +196,14 @@ pub(crate) async fn answer(
     }) {
         return Ok(clarify(
             "Please use a sheet with one currency and no subtotal rows.",
+            vec![resolved_frame],
         ));
     }
 
-    let question = req
-        .message
-        .split_once(';')
-        .filter(|_| mixed)
-        .map_or(req.message.as_str(), |(q, _)| q);
-    let Some(plan) = plan_question(question, &ds.dataset_id, doc.revision_number, &schema) else {
+    let Some(plan) = plan_question(question, &ds.dataset_id, doc.revision_number, schema) else {
         return Ok(clarify(
             "Please name one column with stored values and an operation, such as “Sum revenue by quarter for 2026” or “Count rows”. For a separate document question, add it after a semicolon.",
+            vec![resolved_frame],
         ));
     };
 
@@ -103,7 +228,7 @@ pub(crate) async fn answer(
     let explain = question.to_lowercase().contains("explain");
     let reference = if mixed { "S100" } else { "S1" };
 
-    let rendered = render(&plan, &schema, &result, chart_requested, explain).map_err(|_| ())?;
+    let rendered = render(&plan, schema, &result, chart_requested, explain).map_err(|_| ())?;
     let report = rendered.report;
     let summary = rendered.summary;
 
@@ -136,7 +261,7 @@ pub(crate) async fn answer(
     .await
     .map_err(|_| ())?;
 
-    let mut frames = vec![citation, report["table"].clone()];
+    let mut frames = vec![resolved_frame, citation, report["table"].clone()];
     if !report["chart"].is_null() {
         frames.push(report["chart"].clone());
     }

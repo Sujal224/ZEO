@@ -40,6 +40,7 @@ use crate::streaming::{
 
 const MAX_MESSAGE_CHARS: usize = 16_000;
 const MAX_SOURCE_IDS: usize = 32;
+const MAX_SHEET_IDS: usize = 20;
 
 /// Request body accepted by `POST /api/v1/chat`.
 #[derive(Debug, Deserialize)]
@@ -49,6 +50,8 @@ pub struct ChatRequest {
     pub mode: EngineMode,
     #[serde(default)]
     pub source_ids: Vec<String>,
+    #[serde(default)]
+    pub sheet_ids: Vec<String>,
     #[serde(default = "default_model_alias")]
     pub model: ModelAlias,
     #[serde(default)]
@@ -88,8 +91,8 @@ pub async fn post_chat(
         return Err(AppError::DependencyUnavailable { request_id });
     };
 
-    let normalized_sources = validate_chat_request(&payload, &request_id)?;
-    let digest = canonical_chat_digest(&payload, &normalized_sources);
+    let (normalized_sources, normalized_sheet_ids) = validate_chat_request(&payload, &request_id)?;
+    let digest = canonical_chat_digest(&payload, &normalized_sources, &normalized_sheet_ids);
 
     let mode_str = enum_snake_case(&payload.mode);
     let model_str = enum_snake_case(&payload.model);
@@ -209,6 +212,7 @@ pub async fn post_chat(
                         run_id_typed,
                         model_str,
                         revisions: authorized_revisions,
+                        sheet_ids: normalized_sheet_ids,
                         cancel: task_cancel,
                         heartbeat_every,
                         deadline,
@@ -233,6 +237,7 @@ struct SseRunContext {
     run_id_typed: RunId,
     model_str: String,
     revisions: Vec<documents_repo::AuthorizedRevision>,
+    sheet_ids: Vec<String>,
     cancel: tokio_util::sync::CancellationToken,
     heartbeat_every: Duration,
     deadline: Duration,
@@ -351,6 +356,7 @@ async fn drive_sse_run(ctx: SseRunContext, mut engine_request: EngineRequest) {
             &ctx.state,
             &engine_request,
             &sheets,
+            &ctx.sheet_ids,
             mixed,
             ctx.cancel.clone(),
         );
@@ -630,7 +636,7 @@ async fn drive_sse_run(ctx: SseRunContext, mut engine_request: EngineRequest) {
 fn validate_chat_request(
     payload: &ChatRequest,
     request_id: &RequestId,
-) -> Result<Vec<String>, AppError> {
+) -> Result<(Vec<String>, Vec<String>), AppError> {
     if payload.conversation_id.trim().is_empty() {
         return Err(AppError::InvalidRequest {
             request_id: request_id.clone(),
@@ -647,7 +653,7 @@ fn validate_chat_request(
             request_id: request_id.clone(),
         });
     }
-    if payload.source_ids.len() > MAX_SOURCE_IDS {
+    if payload.source_ids.len() > MAX_SOURCE_IDS || payload.sheet_ids.len() > MAX_SHEET_IDS {
         return Err(AppError::InvalidRequest {
             request_id: request_id.clone(),
         });
@@ -662,6 +668,20 @@ fn validate_chat_request(
             });
         }
         unique_sources.insert(trimmed.to_owned());
+    }
+
+    let mut unique_sheets = BTreeSet::new();
+    for raw in &payload.sheet_ids {
+        let trimmed = raw.trim();
+        let valid_sheet = trimmed
+            .strip_prefix('s')
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()));
+        if !valid_sheet {
+            return Err(AppError::InvalidRequest {
+                request_id: request_id.clone(),
+            });
+        }
+        unique_sheets.insert(trimmed.to_owned());
     }
 
     let requires_sources = matches!(
@@ -688,14 +708,21 @@ fn validate_chat_request(
         });
     }
 
-    Ok(unique_sources.into_iter().collect())
+    Ok((
+        unique_sources.into_iter().collect(),
+        unique_sheets.into_iter().collect(),
+    ))
 }
 
-fn canonical_chat_digest(payload: &ChatRequest, sorted_sources: &[String]) -> String {
+fn canonical_chat_digest(
+    payload: &ChatRequest,
+    sorted_sources: &[String],
+    sorted_sheet_ids: &[String],
+) -> String {
     let mut outputs: Vec<String> = payload.output.iter().map(enum_snake_case).collect();
     outputs.sort();
     outputs.dedup();
-    let canonical = serde_json::json!({
+    let mut canonical = serde_json::json!({
         "conversation_id": payload.conversation_id.trim(),
         "message": payload.message.trim(),
         "mode": enum_snake_case(&payload.mode),
@@ -704,6 +731,9 @@ fn canonical_chat_digest(payload: &ChatRequest, sorted_sources: &[String]) -> St
         "allow_fallback": payload.allow_fallback,
         "output": outputs,
     });
+    if !sorted_sheet_ids.is_empty() {
+        canonical["sheet_ids"] = serde_json::json!(sorted_sheet_ids);
+    }
     sha256_hex(canonical.to_string().as_bytes())
 }
 
