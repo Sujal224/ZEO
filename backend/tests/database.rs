@@ -163,6 +163,7 @@ async fn sqlite_wal_pragmas_migrations_and_schema_tables_work()
         "sessions",
         "usage_records",
         "results",
+        "workbooks",
     ];
     for table in expected {
         assert!(
@@ -187,6 +188,40 @@ async fn sqlite_wal_pragmas_migrations_and_schema_tables_work()
             .fetch_all(db.pool())
             .await?;
     assert!(run_source_cols.iter().any(|c| c == "qdrant_point_id"));
+
+    let dataset_cols: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('datasets')")
+            .fetch_all(db.pool())
+            .await?;
+    assert!(dataset_cols.iter().any(|c| c == "workbook_id"));
+    assert!(dataset_cols.iter().any(|c| c == "sheet_index"));
+    assert!(dataset_cols.iter().any(|c| c == "snapshot_format"));
+
+    let workbook_cols: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('workbooks')")
+            .fetch_all(db.pool())
+            .await?;
+    for col in [
+        "id",
+        "revision_id",
+        "owner_id",
+        "schema_version",
+        "snapshot_format",
+        "snapshot_key",
+        "snapshot_hash",
+        "date_system",
+        "sheet_count",
+        "hidden_sheet_count",
+        "total_row_count",
+        "has_formulas",
+        "warnings_json",
+        "manifest_json",
+    ] {
+        assert!(
+            workbook_cols.iter().any(|c| c == col),
+            "missing workbooks column: {col}"
+        );
+    }
 
     assert_eq!(db.check_health().await, DatabaseStatus::Ready);
     db.close().await;
