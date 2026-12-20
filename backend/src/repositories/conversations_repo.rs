@@ -143,7 +143,12 @@ pub async fn get_conversation_with_messages(
            AND m.role='assistant' AND m.hidden_reason IS NULL AND json_extract(s.locator_json,'$.ref') IS NOT NULL) citations,
           (SELECT json_group_array(json(r.provenance_json)) FROM results r
            WHERE r.owner_id=m.owner_id AND r.run_id=m.run_id AND r.result_type='analytics' AND r.blob_key='inline'
-           AND m.role='assistant' AND m.hidden_reason IS NULL) reports
+           AND m.role='assistant' AND m.hidden_reason IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM run_sources ds
+             JOIN documents dd ON dd.id=ds.document_id AND dd.owner_id=ds.owner_id
+             WHERE ds.run_id=r.run_id AND ds.owner_id=r.owner_id AND dd.visibility<>'active'
+           )) reports
          FROM messages m
          WHERE conversation_id = ? AND owner_id = ?
          ORDER BY sequence_number ASC

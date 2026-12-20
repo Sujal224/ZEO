@@ -10,6 +10,7 @@ pub mod auth_repo;
 pub mod conversations_repo;
 pub mod documents_repo;
 pub mod jobs_repo;
+pub mod persistence_repo;
 pub mod runs_repo;
 
 use thiserror::Error;

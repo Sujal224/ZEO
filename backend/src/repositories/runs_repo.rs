@@ -8,6 +8,7 @@ use zeo_security::OwnerId;
 
 use crate::clock::{utc_now_iso8601, utc_offset_iso8601};
 use crate::repositories::RepoError;
+use crate::repositories::persistence_repo::{self, ResultProvenanceView};
 
 /// TTL for persisted idempotency keys (Agent.md §6: at least 24 hours).
 const IDEMPOTENCY_TTL_SECS: i64 = 86_400;
@@ -76,6 +77,8 @@ pub struct RunResultView {
     pub result_type: String,
     pub content_hash: String,
     pub provenance: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub analytics_provenance: Option<ResultProvenanceView>,
     pub expires_at: Option<String>,
     pub created_at: String,
 }
@@ -632,12 +635,15 @@ pub async fn get_run_result(
     };
 
     let prov_str: String = row.try_get("provenance_json")?;
+    let analytics_provenance =
+        persistence_repo::get_result_provenance(pool, owner_id, result_id).await?;
     Ok(RunResultView {
         id: row.try_get("id")?,
         run_id: row.try_get("run_id")?,
         result_type: row.try_get("result_type")?,
         content_hash: row.try_get("content_hash")?,
         provenance: serde_json::from_str(&prov_str).unwrap_or(Value::Null),
+        analytics_provenance,
         expires_at: row.try_get("expires_at")?,
         created_at: row.try_get("created_at")?,
     })
