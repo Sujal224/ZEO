@@ -34,6 +34,8 @@ interface WorkspaceState {
   conversations: ConversationSummary[];
   reducedMotionOverride: boolean;
   allowFallback: boolean;
+  /** Shared UI-only manual sheet selection per active workbook document ID. */
+  selectedSheetIdsByDoc: Record<string, string[]>;
 
   setSidebarCollapsed: (collapsed: boolean) => void;
   toggleSidebar: () => void;
@@ -52,6 +54,9 @@ interface WorkspaceState {
   addConversation: (conv: ConversationSummary) => void;
   setReducedMotionOverride: (value: boolean) => void;
   setAllowFallback: (value: boolean) => void;
+  toggleSheetSelection: (documentId: string, sheetId: string) => void;
+  setSelectedSheetIds: (documentId: string, sheetIds: string[]) => void;
+  clearSheetSelections: (documentId: string) => void;
   resetLocalDraft: () => void;
 }
 
@@ -70,6 +75,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   conversations: [],
   reducedMotionOverride: false,
   allowFallback: false,
+  selectedSheetIdsByDoc: {},
 
   setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
@@ -129,6 +135,33 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
     })),
   setReducedMotionOverride: (reducedMotionOverride) => set({ reducedMotionOverride }),
   setAllowFallback: (allowFallback) => set({ allowFallback }),
+  toggleSheetSelection: (documentId, sheetId) =>
+    set((s) => {
+      const current = s.selectedSheetIdsByDoc[documentId] ?? [];
+      const exists = current.includes(sheetId);
+      const next = exists
+        ? current.filter((id) => id !== sheetId)
+        : [...current, sheetId];
+      return {
+        selectedSheetIdsByDoc: {
+          ...s.selectedSheetIdsByDoc,
+          [documentId]: next,
+        },
+      };
+    }),
+  setSelectedSheetIds: (documentId, sheetIds) =>
+    set((s) => ({
+      selectedSheetIdsByDoc: {
+        ...s.selectedSheetIdsByDoc,
+        [documentId]: Array.from(new Set(sheetIds)),
+      },
+    })),
+  clearSheetSelections: (documentId) =>
+    set((s) => {
+      const copy = { ...s.selectedSheetIdsByDoc };
+      delete copy[documentId];
+      return { selectedSheetIdsByDoc: copy };
+    }),
   resetLocalDraft: () =>
     set({
       draft: "",

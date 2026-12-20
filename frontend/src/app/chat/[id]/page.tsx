@@ -11,8 +11,13 @@ import { ProcessingIndicator } from "@/components/brand/processing-indicator";
 import { MarkdownRenderer } from "@/components/content/markdown-renderer";
 import { KineticChart } from "@/components/charts/kinetic-chart";
 import { ResultTable } from "@/components/analytics/result-table";
+import { WorkbookControls } from "@/components/analytics/workbook-controls";
+import { ConfirmationCard, FormulaWarningCard } from "@/components/analytics/confirmation-card";
+import { KpiSummaryCard } from "@/components/analytics/kpi-summary-card";
+import { SensitivityTable } from "@/components/analytics/sensitivity-table";
 import { MermaidDiagram } from "@/components/content/mermaid-diagram";
 import { CitationPanel } from "@/components/content/citation-panel";
+import { reduceAssistantStreamEvent } from "@/lib/analytics/reducer";
 import { useActiveSources } from "@/hooks/use-active-sources";
 import {
   useConversationDetailQuery,
@@ -86,6 +91,8 @@ function ChatPageInner({
   const model = useWorkspaceStore((s) => s.model);
   const allowFallback = useWorkspaceStore((s) => s.allowFallback);
   const setProcessingPhase = useWorkspaceStore((s) => s.setProcessingPhase);
+  const selectedSheetIdsByDoc = useWorkspaceStore((s) => s.selectedSheetIdsByDoc);
+  const setSelectedSheetIds = useWorkspaceStore((s) => s.setSelectedSheetIds);
 
   const sessionQuery = useSessionQuery();
   const isFixtureThread = id in CONVERSATION_MESSAGES;
@@ -200,151 +207,22 @@ function ChatPageInner({
       if (event.type === "run.started") {
         activeRunIdRef.current = event.run_id;
         setActiveRunId(event.run_id);
-        setMessages((prev) =>
-          prev.map((m) => (m.id === assistantId ? { ...m, runId: event.run_id } : m))
-        );
-        return;
       }
-
       if (event.type === "stage") {
         setProcessingPhase(mapStageToPhase(event.name));
         return;
       }
-
-      if (event.type === "table" || event.type === "chart") {
-        setMessages((prev) => prev.map((m) => {
-          if (m.id !== assistantId || m.runId !== event.run_id) return m;
-          if (event.type === "table") {
-            return { ...m, tables: [...m.tables.filter((t) => t.result_id !== event.result_id), event] };
-          }
-          return { ...m, charts: [...m.charts.filter((c) => c.result_id !== event.result_id), event] };
-        }));
-        return;
-      }
-
-      if (event.type === "citation") {
-        const cite: CitationRef = {
-          ref: event.ref,
-          source_id: event.source_id,
-          revision: event.revision,
-          label: event.label,
-          page: event.page,
-          locator: event.locator,
-          excerpt: event.excerpt,
-        };
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantId
-              ? {
-                  ...m,
-                  citations: [
-                    ...m.citations.filter((existing) => existing.ref !== cite.ref),
-                    cite,
-                  ],
-                }
-              : m
-          )
-        );
-        return;
-      }
-
-      if (event.type === "text.delta") {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantId ? { ...m, content: `${m.content}${event.text}` } : m
-          )
-        );
+      let shouldScroll = false;
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== assistantId) return m;
+          const { message, effects } = reduceAssistantStreamEvent(m, event, friendlyErrorMessage);
+          if (effects.scrollToBottom) shouldScroll = true;
+          return message;
+        })
+      );
+      if (shouldScroll) {
         scrollToBottomIfNear();
-        return;
-      }
-
-      if (event.type === "warning") {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantId
-              ? {
-                  ...m,
-                  warnings: [
-                    ...m.warnings,
-                    { code: event.code, message: friendlyErrorMessage(event.code) },
-                  ],
-                }
-              : m
-          )
-        );
-        return;
-      }
-
-      if (event.type === "metrics") {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantId
-              ? {
-                  ...m,
-                  metrics: {
-                    retrieval_ms: event.retrieval_ms ?? null,
-                    ttft_ms: event.ttft_ms ?? null,
-                    output_tokens: event.output_tokens ?? null,
-                  },
-                }
-              : m
-          )
-        );
-        return;
-      }
-
-      if (event.type === "run.completed") {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantId
-              ? {
-                  ...m,
-                  id: event.message_id || m.id,
-                  outcome: event.outcome,
-                  status: "complete",
-                }
-              : m
-          )
-        );
-        return;
-      }
-
-      if (event.type === "run.failed") {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantId
-              ? {
-                  ...m,
-                  status: "interrupted",
-                  warnings: [
-                    ...m.warnings,
-                    {
-                      code: event.code,
-                      message: friendlyErrorMessage(event.code),
-                    },
-                  ],
-                }
-              : m
-          )
-        );
-        return;
-      }
-
-      if (event.type === "run.cancelled") {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantId
-              ? {
-                  ...m,
-                  status: "cancelled",
-                  warnings: [
-                    ...m.warnings,
-                    { code: "CANCELLED", message: "Response stopped." },
-                  ],
-                }
-              : m
-          )
-        );
       }
     },
     [scrollToBottomIfNear, setMessages, setProcessingPhase]
@@ -356,7 +234,7 @@ function ChatPageInner({
       sourceIds: string[],
       reqMode: ZeoMode,
       reqModel: ModelAlias,
-      options?: { replaceAssistantId?: string }
+      options?: { replaceAssistantId?: string; sheetIdsOverride?: string[] }
     ) => {
       const assistantId = `a_stream_${Date.now()}`;
       const assistantPlaceholder: ChatMessage = {
@@ -441,12 +319,20 @@ function ChatPageInner({
           }
         }
 
+        const singleSourceId = sourceIds.length === 1 ? sourceIds[0] : undefined;
+        const explicitSheetIds =
+          options?.sheetIdsOverride ??
+          (singleSourceId ? selectedSheetIdsByDoc[singleSourceId] : undefined);
+
         const result = await streamLiveChat(
           {
             conversation_id: id,
             message: promptText,
             mode: reqMode,
             source_ids: sourceIds,
+            ...(explicitSheetIds && explicitSheetIds.length > 0
+              ? { sheet_ids: explicitSheetIds }
+              : {}),
             model: reqModel,
             allow_fallback: allowFallback,
             output: outputs,
@@ -553,7 +439,15 @@ function ChatPageInner({
         abortRef.current = null;
       }
     },
-    [id, allowFallback, applyStreamEvent, queryClient, setMessages, setProcessingPhase]
+    [
+      id,
+      allowFallback,
+      applyStreamEvent,
+      queryClient,
+      selectedSheetIdsByDoc,
+      setMessages,
+      setProcessingPhase,
+    ]
   );
 
   useEffect(() => {
@@ -853,6 +747,43 @@ function ChatPageInner({
                           </div>
                         ) : null}
 
+                        {(msg.formulaWarnings ?? []).map((fw) => (
+                          <FormulaWarningCard
+                            key={`${fw.document_id}:${fw.sheet_id}`}
+                            warning={fw}
+                            disabled={isStreaming}
+                          />
+                        ))}
+
+                        {(msg.financialSummaries ?? []).map((summary) => (
+                          <KpiSummaryCard key={summary.result_id} summary={summary} />
+                        ))}
+
+                        {(msg.sensitivityTables ?? []).map((sens, sIdx) => (
+                          <SensitivityTable
+                            key={sens.result_id ?? `${msg.id}_sens_${sIdx}`}
+                            table={sens}
+                          />
+                        ))}
+
+                        {(msg.clarifications ?? []).map((clar, cIdx) => (
+                          <ConfirmationCard
+                            key={`${msg.id}_clar_${cIdx}`}
+                            clarification={clar}
+                            disabled={isStreaming}
+                            onSelectOption={(opt) => {
+                              const singleDocId =
+                                activeSourceIds.length === 1 ? activeSourceIds[0] : undefined;
+                              if (opt.sheet_ids && opt.sheet_ids.length > 0 && singleDocId) {
+                                setSelectedSheetIds(singleDocId, opt.sheet_ids);
+                              }
+                              void runLivePrompt(opt.prompt, activeSourceIds, mode, model, {
+                                sheetIdsOverride: opt.sheet_ids,
+                              });
+                            }}
+                          />
+                        ))}
+
                         {msg.tables.filter((t) => !msg.charts.some((c) => c.result_id === t.result_id))
                           .map((table) => <ResultTable key={table.result_id} table={table} />)}
                         {msg.charts.map((chartItem) => {
@@ -963,6 +894,26 @@ function ChatPageInner({
               aria-hidden="true"
               className="pointer-events-none absolute inset-x-0 -top-8 h-8 bg-gradient-to-t from-[var(--titanium)] to-transparent"
             />
+            {isLiveThread &&
+              activeSourceIds.length > 0 &&
+              (() => {
+                const activeSheetIndex = activeFiles.findIndex((f) => {
+                  const k = f.data?.kind;
+                  return k === "xlsx" || k === "csv";
+                });
+                if (activeSheetIndex === -1) return null;
+                const docId = activeSourceIds[activeSheetIndex];
+                if (!docId) return null;
+                const docName = activeFiles[activeSheetIndex]?.data?.display_name ?? "Workbook";
+                return (
+                  <WorkbookControls
+                    documentId={docId}
+                    documentName={docName}
+                    enabled={isLiveThread}
+                    disabled={isStreaming || uploadDoc.isPending}
+                  />
+                );
+              })()}
             {isLiveThread && activeSourceIds.length > 0 && (
               <div className="relative mx-auto mb-2 flex max-w-[740px] gap-2 overflow-x-auto" aria-label="Selected files">
                 {activeSourceIds.map((sourceId, index) => {

@@ -1,6 +1,16 @@
 import { z } from "zod";
 
-export const ChartKindSchema = z.enum(["bar", "line", "scatter", "pie"]);
+export const ChartKindSchema = z.enum([
+  "bar",
+  "grouped_bar",
+  "stacked_bar",
+  "line",
+  "area",
+  "waterfall",
+  "cash_flow",
+  "scatter",
+  "pie",
+]);
 export type ChartKind = z.infer<typeof ChartKindSchema>;
 
 export const ChartSpecSchema = z.object({
@@ -12,6 +22,7 @@ export const ChartSpecSchema = z.object({
   minor_unit_digits: z.number().int().min(0).max(6).optional(),
   missing: z.enum(["gap", "zero"]).default("gap"),
   title: z.string(),
+  subtitle: z.string().optional(),
 });
 export type ChartSpec = z.infer<typeof ChartSpecSchema>;
 
@@ -46,6 +57,27 @@ export const WorkbookSheetSummarySchema = z.object({
   row_count: z.number().int().nonnegative(),
 });
 export type WorkbookSheetSummary = z.infer<typeof WorkbookSheetSummarySchema>;
+
+export const SheetRelationshipSchema = z.object({
+  left_sheet_id: z.string(),
+  right_sheet_id: z.string(),
+  left_column: z.string().optional(),
+  right_column: z.string().optional(),
+  key_pairs: z
+    .array(
+      z.object({
+        left_column: z.string(),
+        right_column: z.string(),
+      })
+    )
+    .optional(),
+  cardinality: z.string(),
+  unmatched_left: z.number().int().nonnegative().optional(),
+  unmatched_right: z.number().int().nonnegative().optional(),
+  duplication_risk: z.boolean().optional(),
+  confidence: z.number().min(0).max(1).optional(),
+});
+export type SheetRelationship = z.infer<typeof SheetRelationshipSchema>;
 
 export const WorkbookResolvedEventSchema = z.object({
   v: z.literal(1),
@@ -134,3 +166,65 @@ export const FinancialSummaryEventSchema = z.object({
   warnings: z.array(z.string()).default([]),
 });
 export type FinancialSummaryEvent = z.infer<typeof FinancialSummaryEventSchema>;
+
+export const SensitivityAxisSchema = z.object({
+  variable: z.string(),
+  label: z.string(),
+  values: z.array(z.number()),
+  formatted_values: z.array(z.string()),
+});
+export type SensitivityAxis = z.infer<typeof SensitivityAxisSchema>;
+
+export const SensitivityCellSchema = z.object({
+  row_index: z.number().int().nonnegative(),
+  col_index: z.number().int().nonnegative(),
+  value: z.number().nullable(),
+  formatted: z.string(),
+});
+export type SensitivityCell = z.infer<typeof SensitivityCellSchema>;
+
+export const SensitivityTableSchema = z.object({
+  result_id: z.string().optional(),
+  title: z.string(),
+  target: z.string(),
+  currency: z.string(),
+  minor_unit_digits: z.number().int().min(0).max(6),
+  row_axis: SensitivityAxisSchema,
+  col_axis: SensitivityAxisSchema.optional(),
+  base_value: z.number().nullable(),
+  base_formatted: z.string(),
+  cells: z.array(SensitivityCellSchema),
+});
+export type SensitivityTable = z.infer<typeof SensitivityTableSchema>;
+
+export const AnalysisPlanEventSchema = z.object({
+  v: z.literal(1),
+  type: z.literal("analysis.plan"),
+  run_id: z.string(),
+  plan_hash: z.string(),
+  summary: z.string(),
+  sheet_ids: z.array(z.string()).default([]),
+  assumptions: z.array(z.string()).default([]),
+  requires_confirmation: z.boolean().default(false),
+});
+export type AnalysisPlanEvent = z.infer<typeof AnalysisPlanEventSchema>;
+
+export const ClarificationOptionSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  prompt: z.string(),
+  sheet_ids: z.array(z.string()).optional(),
+});
+export type ClarificationOption = z.infer<typeof ClarificationOptionSchema>;
+
+export const AnalysisClarificationEventSchema = z.object({
+  v: z.literal(1),
+  type: z.literal("analysis.clarification"),
+  run_id: z.string(),
+  kind: z.enum(["sheet_selection", "relationship", "formula_cache", "assumption"]),
+  title: z.string(),
+  prompt: z.string(),
+  options: z.array(ClarificationOptionSchema).default([]),
+  relationships: z.array(SheetRelationshipSchema).default([]),
+});
+export type AnalysisClarificationEvent = z.infer<typeof AnalysisClarificationEventSchema>;
