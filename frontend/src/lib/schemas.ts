@@ -1,4 +1,19 @@
 import { z } from "zod";
+import { ChartSpecSchema, TablePayloadSchema } from "./analytics/contracts";
+export {
+  ChartKindSchema,
+  ChartSpecSchema,
+  TableCellSchema,
+  TableColumnSchema,
+  TablePayloadSchema,
+} from "./analytics/contracts";
+export type {
+  ChartKind,
+  ChartSpec,
+  TableCell,
+  TableColumn,
+  TablePayload,
+} from "./analytics/contracts";
 
 export const ModeSchema = z.enum([
   "auto",
@@ -82,44 +97,6 @@ export const DatasetSchemaPreviewSchema = z.object({
 });
 export type DatasetSchemaPreview = z.infer<typeof DatasetSchemaPreviewSchema>;
 
-export const ChartKindSchema = z.enum(["bar", "line", "scatter", "pie"]);
-export type ChartKind = z.infer<typeof ChartKindSchema>;
-
-export const ChartSpecSchema = z.object({
-  kind: ChartKindSchema,
-  x: z.string(),
-  y: z.array(z.string()).min(1),
-  currency: z.string().optional(),
-  minor_unit_digits: z.number().int().min(0).max(6).optional(),
-  missing: z.enum(["gap", "zero"]).default("gap"),
-  title: z.string(),
-});
-export type ChartSpec = z.infer<typeof ChartSpecSchema>;
-
-export const TableCellSchema = z.union([z.string(), z.number(), z.boolean(), z.null()]);
-export type TableCell = z.infer<typeof TableCellSchema>;
-
-export const TableColumnSchema = z.object({
-  key: z.string(),
-  label: z.string(),
-  type: z.enum(["text", "date", "currency_minor_units", "integer", "decimal"]).default("text"),
-  currency: z.string().optional(),
-  minorUnitDigits: z.number().int().min(0).max(6).optional(),
-});
-export type TableColumn = z.infer<typeof TableColumnSchema>;
-
-export const TablePayloadSchema = z.object({
-  result_id: z.string(),
-  columns: z.array(TableColumnSchema),
-  rows: z.array(z.record(z.string(), TableCellSchema)),
-  truncated: z.boolean(),
-  provenance: z.string().optional(),
-  rowsMatched: z.number().int().nonnegative().optional(),
-  amountsCounted: z.number().int().nonnegative().optional(),
-  totalMinorUnits: z.number().int().optional(),
-});
-export type TablePayload = z.infer<typeof TablePayloadSchema>;
-
 export const CitationRefSchema = z.object({
   ref: z.string(),
   source_id: z.string(),
@@ -174,14 +151,10 @@ export const TextDeltaEventSchema = z.object({
   text: z.string(),
 });
 
-export const TableEventSchema = z.object({
+export const TableEventSchema = TablePayloadSchema.extend({
   v: z.literal(1),
   type: z.literal("table"),
   run_id: z.string(),
-  result_id: z.string(),
-  columns: z.array(TableColumnSchema),
-  rows: z.array(z.record(z.string(), TableCellSchema)),
-  truncated: z.boolean(),
 });
 
 export const ChartEventSchema = z.object({

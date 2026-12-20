@@ -1,0 +1,40 @@
+import { z } from "zod";
+
+export const ChartKindSchema = z.enum(["bar", "line", "scatter", "pie"]);
+export type ChartKind = z.infer<typeof ChartKindSchema>;
+
+export const ChartSpecSchema = z.object({
+  kind: ChartKindSchema,
+  x: z.string(),
+  categories: z.array(z.string()).optional(),
+  y: z.array(z.string()).min(1),
+  currency: z.string().optional(),
+  minor_unit_digits: z.number().int().min(0).max(6).optional(),
+  missing: z.enum(["gap", "zero"]).default("gap"),
+  title: z.string(),
+});
+export type ChartSpec = z.infer<typeof ChartSpecSchema>;
+
+export const TableCellSchema = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+export type TableCell = z.infer<typeof TableCellSchema>;
+
+export const TableColumnSchema = z.object({
+  key: z.string(),
+  label: z.string(),
+  type: z.enum(["text", "date", "currency_minor_units", "integer", "decimal"]).default("text"),
+  currency: z.string().optional(),
+  minorUnitDigits: z.number().int().min(0).max(6).optional(),
+});
+export type TableColumn = z.infer<typeof TableColumnSchema>;
+
+export const TablePayloadSchema = z.object({
+  result_id: z.string(),
+  columns: z.array(TableColumnSchema),
+  rows: z.array(z.record(z.string(), TableCellSchema)),
+  truncated: z.boolean(),
+  provenance: z.string().optional(),
+  rowsMatched: z.number().int().nonnegative().optional(),
+  amountsCounted: z.number().int().nonnegative().optional(),
+  totalMinorUnits: z.union([z.number().int(), z.string().regex(/^-?\d+$/)]).optional(),
+});
+export type TablePayload = z.infer<typeof TablePayloadSchema>;

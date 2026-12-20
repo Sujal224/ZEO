@@ -644,7 +644,7 @@ export default function DataControlPage() {
                         <div className="rounded-[10px] bg-[var(--titanium)]/65 p-3">
                           <p className="mono-label text-[10px] uppercase">Chunk profile</p>
                           <p className="mt-1 text-[13px] font-medium text-[var(--graphite)]">
-                            512 tok · 64 overlap
+                            320 tok · 48 overlap
                           </p>
                         </div>
                       </div>

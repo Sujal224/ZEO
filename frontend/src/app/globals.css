@@ -274,6 +274,10 @@ dialog.kinetic-dialog[open] {
   line-height: 1.2;
 }
 
+.zeo-prose :not(.katex-display) > .katex .mfrac {
+  margin-inline: 0.08em;
+}
+
 .zeo-prose .katex-display {
   line-height: 1.2;
   margin-block: 1rem;

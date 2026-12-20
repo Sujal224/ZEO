@@ -9,9 +9,11 @@ import { FocusSidebar } from "@/components/layout/focus-sidebar";
 import { KineticComposer } from "@/components/composer/kinetic-composer";
 import { ProcessingIndicator } from "@/components/brand/processing-indicator";
 import { MarkdownRenderer } from "@/components/content/markdown-renderer";
-import { KineticChart } from "@/components/content/kinetic-chart";
+import { KineticChart } from "@/components/charts/kinetic-chart";
+import { ResultTable } from "@/components/analytics/result-table";
 import { MermaidDiagram } from "@/components/content/mermaid-diagram";
 import { CitationPanel } from "@/components/content/citation-panel";
+import { useActiveSources } from "@/hooks/use-active-sources";
 import {
   useConversationDetailQuery,
   useSessionQuery,
@@ -94,7 +96,7 @@ function ChatPageInner({
   const [localMessages, setLocalMessages] = useState<ChatMessage[] | null>(() => {
     const seeded = CONVERSATION_MESSAGES[id];
     if (seeded) return seeded;
-    if (initialQuery && !isLiveThread) {
+    if (initialQuery && id.startsWith("conv-") && !isLiveThread) {
       return [
         {
           id: "u_init",
@@ -136,9 +138,9 @@ function ChatPageInner({
           outcome: m.outcome ?? undefined,
           status: m.status,
           runId: m.run_id ?? undefined,
-          citations: [],
-          tables: [],
-          charts: [],
+          citations: m.citations,
+          tables: m.reports.map((r) => r.table),
+          charts: m.reports.flatMap((r) => r.chart ? [r.chart] : []),
           warnings: m.hidden_reason
             ? [{ code: "SOURCE_DELETED", message: "Underlying source was removed." }]
             : [],
@@ -167,7 +169,11 @@ function ChatPageInner({
 
   const abortRef = useRef<AbortController | null>(null);
   const activeRunIdRef = useRef<string | null>(null);
-  const activeSourceIdsRef = useRef<string[]>(initialSourceIds);
+  const { activeSourceIds, activeFiles, updateSources, resolveAttachedSources } = useActiveSources({
+    initialSourceIds,
+    enabled: isLiveThread,
+    uploadFile: (file) => uploadDoc.mutateAsync(file),
+  });
   const autoDispatchedRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
@@ -202,6 +208,17 @@ function ChatPageInner({
 
       if (event.type === "stage") {
         setProcessingPhase(mapStageToPhase(event.name));
+        return;
+      }
+
+      if (event.type === "table" || event.type === "chart") {
+        setMessages((prev) => prev.map((m) => {
+          if (m.id !== assistantId || m.runId !== event.run_id) return m;
+          if (event.type === "table") {
+            return { ...m, tables: [...m.tables.filter((t) => t.result_id !== event.result_id), event] };
+          }
+          return { ...m, charts: [...m.charts.filter((c) => c.result_id !== event.result_id), event] };
+        }));
         return;
       }
 
@@ -428,7 +445,7 @@ function ChatPageInner({
           {
             conversation_id: id,
             message: promptText,
-            mode: sourceIds.length > 0 && reqMode === "auto" ? "documents" : reqMode,
+            mode: reqMode,
             source_ids: sourceIds,
             model: reqModel,
             allow_fallback: allowFallback,
@@ -541,11 +558,10 @@ function ChatPageInner({
 
   useEffect(() => {
     if (!isLiveThread || !initialQuery || autoDispatchedRef.current) return;
-    if (detailQuery.isLoading) return;
-    if (detailQuery.data && detailQuery.data.messages.length > 0) return;
+    if (!detailQuery.data || detailQuery.data.messages.length > 0) return;
 
-    autoDispatchedRef.current = true;
     const timer = window.setTimeout(() => {
+      autoDispatchedRef.current = true;
       void runLivePrompt(
         initialQuery,
         initialSourceIds,
@@ -603,7 +619,7 @@ function ChatPageInner({
     if (!promptText) return;
 
     if (isLiveThread) {
-      await runLivePrompt(promptText, activeSourceIdsRef.current, mode, model, {
+      await runLivePrompt(promptText, activeSourceIds, mode, model, {
         replaceAssistantId: assistantMsg.id,
       });
       return;
@@ -646,18 +662,9 @@ function ChatPageInner({
     clearAttachments();
 
     if (isLiveThread) {
-      const uploadedIds: string[] = [...activeSourceIdsRef.current];
+      let uploadedIds: string[];
       try {
-        for (const att of pendingAttachments) {
-          if (att.file) {
-            const uploaded = await uploadDoc.mutateAsync(att.file);
-            if (!uploadedIds.includes(uploaded.document_id)) {
-              uploadedIds.push(uploaded.document_id);
-            }
-          } else if (att.id && !att.id.startsWith("att_") && !uploadedIds.includes(att.id)) {
-            uploadedIds.push(att.id);
-          }
-        }
+        uploadedIds = await resolveAttachedSources(pendingAttachments);
       } catch (err) {
         const apiErr = err instanceof ApiError ? err : null;
         setMessages((prev) => [
@@ -694,7 +701,7 @@ function ChatPageInner({
         ]);
         return;
       }
-      activeSourceIdsRef.current = uploadedIds;
+      if (pendingAttachments.length) updateSources(uploadedIds);
       await runLivePrompt(text, uploadedIds, mode, model);
       return;
     }
@@ -846,6 +853,8 @@ function ChatPageInner({
                           </div>
                         ) : null}
 
+                        {msg.tables.filter((t) => !msg.charts.some((c) => c.result_id === t.result_id))
+                          .map((table) => <ResultTable key={table.result_id} table={table} />)}
                         {msg.charts.map((chartItem) => {
                           const matchingTable = msg.tables.find(
                             (t) => t.result_id === chartItem.result_id
@@ -954,6 +963,25 @@ function ChatPageInner({
               aria-hidden="true"
               className="pointer-events-none absolute inset-x-0 -top-8 h-8 bg-gradient-to-t from-[var(--titanium)] to-transparent"
             />
+            {isLiveThread && activeSourceIds.length > 0 && (
+              <div className="relative mx-auto mb-2 flex max-w-[740px] gap-2 overflow-x-auto" aria-label="Selected files">
+                {activeSourceIds.map((sourceId, index) => {
+                  const name = activeFiles[index]?.data?.display_name ?? `File ${index + 1}`;
+                  return (
+                    <button
+                      key={sourceId}
+                      type="button"
+                      className="max-w-[240px] shrink-0 truncate rounded-full border border-[var(--alloy)] px-3 py-1 text-xs"
+                      disabled={isStreaming || uploadDoc.isPending}
+                      aria-label={`Detach ${name}`}
+                      onClick={() => updateSources(activeSourceIds.filter((item) => item !== sourceId))}
+                    >
+                      {name} ×
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <div className="mx-auto flex w-full max-w-[740px] justify-center">
               <KineticComposer
                 forcedState={isStreaming ? "processing" : undefined}
@@ -993,7 +1021,7 @@ function ChatPageContent({ id }: { id: string }) {
 
   return (
     <ChatPageInner
-      key={`${id}:${initialQuery ?? ""}:${rawSrcIds ?? ""}`}
+      key={id}
       id={id}
       initialQuery={initialQuery}
       initialSourceIds={initialSourceIds}
