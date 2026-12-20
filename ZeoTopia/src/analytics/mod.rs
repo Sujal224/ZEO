@@ -11,6 +11,7 @@ pub mod executor;
 pub mod importer;
 pub mod planner;
 pub mod sql_validator;
+pub mod workbook;
 
 mod error;
 mod finance;
@@ -21,3 +22,7 @@ mod types;
 pub use error::AnalyticsError;
 pub use limits::AnalyticsLimits;
 pub use types::*;
+pub use workbook::{
+    LEGACY_SNAPSHOT_FORMAT, WORKBOOK_SCHEMA_VERSION, WORKBOOK_SNAPSHOT_FORMAT, WorkbookSchema,
+    WorksheetSchema,
+};
