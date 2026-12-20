@@ -1,5 +1,7 @@
 //! Shared spreadsheet schemas, plans and result types.
 use serde::{Deserialize, Serialize};
+
+use crate::analytics::formula::FormulaColumnStatus;
 /// Version string stamped on every saved analytics result for reproducibility.
 pub const COMPILER_VERSION: &str = "analytics-sql-v1";
 /// JS `Number.MAX_SAFE_INTEGER` (2^53 - 1). Larger minor-unit totals emit decimal strings.
@@ -49,6 +51,8 @@ pub struct DatasetColumnSchema {
     pub nullable: bool,
     pub null_count: u64,
     pub has_formulas: bool,
+    #[serde(default)]
+    pub formula_status: FormulaColumnStatus,
     pub notes: Option<String>,
 }
 
@@ -62,6 +66,10 @@ pub struct DatasetSheetSchema {
     pub header_row: u32,
     pub date_system: String,
     pub has_formulas: bool,
+    #[serde(default)]
+    pub formula_cell_count: u64,
+    #[serde(default)]
+    pub formula_discrepancy_count: u64,
     pub columns: Vec<DatasetColumnSchema>,
 }
 

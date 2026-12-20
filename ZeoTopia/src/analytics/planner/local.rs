@@ -8,10 +8,18 @@ use crate::analytics::planner::follow_up::try_follow_up;
 use crate::analytics::planner::time_periods::resolve_relative_period;
 use crate::analytics::planner::{matches_col_name, unique};
 use crate::analytics::{
-    AnalyticsLimits, AnalyticsPlan, ColumnType, DatasetSheetSchema, DimensionSpec,
-    DimensionTransform, FilterOp, FilterSpec, FilterValue, MeasureOp, MeasureSpec, OrderSpec,
-    SortDirection,
+    AnalyticsLimits, AnalyticsPlan, ColumnType, DatasetColumnSchema, DatasetSheetSchema,
+    DimensionSpec, DimensionTransform, FilterOp, FilterSpec, FilterValue, FormulaColumnStatus,
+    MeasureOp, MeasureSpec, OrderSpec, SortDirection,
 };
+
+fn col_allows_auto_plan(col: &DatasetColumnSchema) -> bool {
+    match col.formula_status {
+        FormulaColumnStatus::Blocked | FormulaColumnStatus::RequiresCacheConsent => false,
+        FormulaColumnStatus::Verified => true,
+        FormulaColumnStatus::None => !col.has_formulas,
+    }
+}
 
 /// Provenance indicating how a validated plan was produced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -118,7 +126,7 @@ pub fn plan_question(
                     .iter()
                     .filter(|c| !metric.is_empty() && matches_col_name(c, &metric)),
             )?;
-            if col.has_formulas
+            if !col_allows_auto_plan(col)
                 || (op != MeasureOp::NonNullCount && !col.col_type.is_numeric())
                 || (op == MeasureOp::Avg && col.col_type == ColumnType::IntegerMinorUnits)
             {
@@ -189,7 +197,7 @@ pub fn plan_question(
                 .iter()
                 .filter(|c| !group.is_empty() && matches_col_name(c, &group)),
         )?;
-        if col.has_formulas || col.col_type == ColumnType::IntegerMinorUnits {
+        if !col_allows_auto_plan(col) || col.col_type == ColumnType::IntegerMinorUnits {
             return None;
         }
         plan.dimensions.push(DimensionSpec {

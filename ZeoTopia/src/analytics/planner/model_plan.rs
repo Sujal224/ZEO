@@ -17,8 +17,16 @@ use thiserror::Error;
 use crate::analytics::{
     AnalyticsError, AnalyticsLimits, AnalyticsPlan, ColumnType, DatasetColumnSchema,
     DatasetSheetSchema, DimensionTransform, FilterExpression, FilterOp, FilterSpec, FilterValue,
-    HavingPredicate, MeasureOp, TextMatchMode,
+    FormulaColumnStatus, HavingPredicate, MeasureOp, TextMatchMode,
 };
+
+fn col_blocks_model_plan(col: &DatasetColumnSchema) -> bool {
+    match col.formula_status {
+        FormulaColumnStatus::Blocked | FormulaColumnStatus::RequiresCacheConsent => true,
+        FormulaColumnStatus::Verified => false,
+        FormulaColumnStatus::None => col.has_formulas,
+    }
+}
 
 /// Boxed `Send` future returned by `SchemaOnlyPlannerPort`.
 pub type PlannerFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, PlanningError>> + Send + 'a>>;
@@ -103,6 +111,8 @@ pub fn build_schema_only_request(
             header_row: s.header_row,
             date_system: s.date_system.clone(),
             has_formulas: s.has_formulas,
+            formula_cell_count: s.formula_cell_count,
+            formula_discrepancy_count: s.formula_discrepancy_count,
             columns: s
                 .columns
                 .iter()
@@ -116,6 +126,7 @@ pub fn build_schema_only_request(
                     nullable: c.nullable,
                     null_count: c.null_count,
                     has_formulas: c.has_formulas,
+                    formula_status: c.formula_status,
                     // Strip notes so free-form text can never leak sample values.
                     notes: None,
                 })
@@ -191,9 +202,9 @@ pub fn validate_proposed_plan(
 
     for dim in &plan.dimensions {
         let col = lookup_checked(&col_map, &dim.column)?;
-        if col.has_formulas {
+        if col_blocks_model_plan(col) {
             return Err(AnalyticsError::UnsupportedFormula {
-                reason: "proposed plan references formula column".to_owned(),
+                reason: "proposed plan references unverified or blocked formula column".to_owned(),
             });
         }
         let alias = match dim.transform {
@@ -234,9 +245,10 @@ pub fn validate_proposed_plan(
                         reason: "measure requires a column".to_owned(),
                     })?;
                 let col = lookup_checked(&col_map, cid)?;
-                if col.has_formulas {
+                if col_blocks_model_plan(col) {
                     return Err(AnalyticsError::UnsupportedFormula {
-                        reason: "proposed plan references formula column".to_owned(),
+                        reason: "proposed plan references unverified or blocked formula column"
+                            .to_owned(),
                     });
                 }
             }
@@ -248,9 +260,10 @@ pub fn validate_proposed_plan(
                         reason: "numeric measure requires a column".to_owned(),
                     })?;
                 let col = lookup_checked(&col_map, cid)?;
-                if col.has_formulas {
+                if col_blocks_model_plan(col) {
                     return Err(AnalyticsError::UnsupportedFormula {
-                        reason: "proposed plan references formula column".to_owned(),
+                        reason: "proposed plan references unverified or blocked formula column"
+                            .to_owned(),
                     });
                 }
                 if !col.col_type.is_numeric()
@@ -299,9 +312,9 @@ fn validate_flat_filter(
     col_map: &BTreeMap<&str, &DatasetColumnSchema>,
 ) -> Result<(), AnalyticsError> {
     let col = lookup_checked(col_map, &filter.column)?;
-    if col.has_formulas {
+    if col_blocks_model_plan(col) {
         return Err(AnalyticsError::UnsupportedFormula {
-            reason: "proposed filter references formula column".to_owned(),
+            reason: "proposed filter references unverified or blocked formula column".to_owned(),
         });
     }
     match filter.op {
@@ -354,9 +367,11 @@ fn validate_filter_expr(
         } => {
             *predicate_count = predicate_count.saturating_add(1);
             let col = lookup_checked(col_map, column)?;
-            if col.has_formulas {
+            if col_blocks_model_plan(col) {
                 return Err(AnalyticsError::UnsupportedFormula {
-                    reason: "proposed BETWEEN filter references formula column".to_owned(),
+                    reason:
+                        "proposed BETWEEN filter references unverified or blocked formula column"
+                            .to_owned(),
                 });
             }
             validate_value_type(low, col.col_type)?;
@@ -365,9 +380,10 @@ fn validate_filter_expr(
         FilterExpression::In { column, values, .. } => {
             *predicate_count = predicate_count.saturating_add(1);
             let col = lookup_checked(col_map, column)?;
-            if col.has_formulas {
+            if col_blocks_model_plan(col) {
                 return Err(AnalyticsError::UnsupportedFormula {
-                    reason: "proposed IN filter references formula column".to_owned(),
+                    reason: "proposed IN filter references unverified or blocked formula column"
+                        .to_owned(),
                 });
             }
             if values.is_empty() || values.len() > 128 {
@@ -388,9 +404,10 @@ fn validate_filter_expr(
         } => {
             *predicate_count = predicate_count.saturating_add(1);
             let col = lookup_checked(col_map, column)?;
-            if col.has_formulas {
+            if col_blocks_model_plan(col) {
                 return Err(AnalyticsError::UnsupportedFormula {
-                    reason: "proposed text filter references formula column".to_owned(),
+                    reason: "proposed text filter references unverified or blocked formula column"
+                        .to_owned(),
                 });
             }
             if col.col_type != ColumnType::String {

@@ -5,6 +5,10 @@ use std::io::Cursor;
 
 use calamine::{Data, Reader, Xlsx, open_workbook_from_rs};
 
+use crate::analytics::formula::{
+    FormulaCellRecord, FormulaCellValue, FormulaColumnStatus, FormulaDependencyGraph,
+    FormulaSheetInput, evaluate_workbook_formulas,
+};
 use crate::analytics::workbook::snapshot::build_workbook_snapshot_sqlite;
 use crate::analytics::workbook::xlsx_inspect::inspect_xlsx_package;
 use crate::analytics::{
@@ -13,7 +17,7 @@ use crate::analytics::{
 };
 use crate::util::format_unix_secs;
 
-/// Complete workbook import metadata and populated visible sheets.
+/// Complete workbook import metadata, populated visible sheets, and private formula evaluation records.
 #[derive(Debug, Clone)]
 pub struct ImportedWorkbook {
     pub source_kind: String,
@@ -21,6 +25,8 @@ pub struct ImportedWorkbook {
     pub hidden_sheet_count: u32,
     pub warnings: Vec<String>,
     pub sheets: Vec<ImportedSheet>,
+    pub formula_records: Vec<FormulaCellRecord>,
+    pub formula_graph: FormulaDependencyGraph,
 }
 
 /// Sealed read-only SQLite snapshot payload ready for `BlobStore` persistence.
@@ -113,6 +119,10 @@ pub fn import_workbook_csv(
         raw_rows,
         max_cols,
         &BTreeSet::new(),
+        &BTreeMap::new(),
+        &[],
+        0,
+        0,
         "iso8601",
         false,
     )?;
@@ -122,6 +132,8 @@ pub fn import_workbook_csv(
         hidden_sheet_count: 0,
         warnings: Vec::new(),
         sheets: vec![sheet],
+        formula_records: Vec::new(),
+        formula_graph: FormulaDependencyGraph::default(),
     })
 }
 
@@ -134,7 +146,8 @@ pub fn import_xlsx(
 }
 
 /// Import all populated visible sheets from an XLSX workbook with package inspection,
-/// Excel 1900/1904 date-system detection, hidden-sheet exclusion, and safety checks.
+/// Excel 1900/1904 date-system detection, hidden-sheet exclusion, topological safe-subset
+/// formula evaluation, discrepancy reporting, and safety checks.
 pub fn import_workbook_xlsx(
     bytes: &[u8],
     limits: &AnalyticsLimits,
@@ -156,11 +169,15 @@ pub fn import_workbook_xlsx(
     })?;
 
     let metadata = workbook.sheets_metadata().to_vec();
-    let visible_names: Vec<String> = metadata
-        .into_iter()
-        .filter(|m| matches!(m.visible, calamine::SheetVisible::Visible))
-        .map(|m| m.name)
-        .collect();
+    let mut visible_names = Vec::new();
+    let mut hidden_names = Vec::new();
+    for m in metadata {
+        if matches!(m.visible, calamine::SheetVisible::Visible) {
+            visible_names.push(m.name);
+        } else {
+            hidden_names.push(m.name);
+        }
+    }
 
     if visible_names.is_empty() {
         return Err(AnalyticsError::MalformedSpreadsheet {
@@ -173,7 +190,18 @@ pub fn import_workbook_xlsx(
         });
     }
 
-    let mut sheets = Vec::with_capacity(visible_names.len());
+    struct RawSheetStage {
+        sheet_id: String,
+        sheet_name: String,
+        start_row: u32,
+        start_col: u32,
+        col_count: usize,
+        formula_cols: BTreeSet<usize>,
+        raw_rows: Vec<(i64, Vec<RawCell>)>,
+    }
+
+    let mut staged_sheets: Vec<RawSheetStage> = Vec::with_capacity(visible_names.len());
+    let mut formula_inputs: Vec<FormulaSheetInput> = Vec::with_capacity(visible_names.len());
     let mut workbook_warnings = Vec::new();
     if inspection.hidden_sheet_count > 0 {
         workbook_warnings.push("HIDDEN_SHEETS_EXCLUDED".to_owned());
@@ -200,25 +228,30 @@ pub fn import_workbook_xlsx(
         }
 
         let start = range.start().unwrap_or((0, 0));
-        // Track formula column positions using absolute coordinates relative to `range.start()`.
         let mut formula_cols: BTreeSet<usize> = BTreeSet::new();
+        let mut formula_map: BTreeMap<(u32, u32), String> = BTreeMap::new();
         if let Ok(formula_range) = workbook.worksheet_formula(sheet_name) {
             let f_start = formula_range.start().unwrap_or((0, 0));
             for (r, c, expr) in formula_range.used_cells() {
-                if expr.trim().is_empty() {
+                let trimmed_expr = expr.trim();
+                if trimmed_expr.is_empty() {
                     continue;
                 }
-                let abs_row = f_start.0 as usize + r;
-                let abs_col = f_start.1 as usize + c;
-                if abs_row > start.0 as usize && abs_col >= start.1 as usize {
-                    formula_cols.insert(abs_col - start.1 as usize);
+                let abs_row = f_start.0 + u32::try_from(r).unwrap_or(0);
+                let abs_col = f_start.1 + u32::try_from(c).unwrap_or(0);
+                formula_map.insert((abs_row, abs_col), trimmed_expr.to_owned());
+                if abs_row > start.0 && abs_col >= start.1 {
+                    formula_cols.insert((abs_col - start.1) as usize);
                 }
             }
         }
+
         let mut raw_rows: Vec<(i64, Vec<RawCell>)> = Vec::with_capacity(row_count);
+        let mut cached_values: BTreeMap<(u32, u32), FormulaCellValue> = BTreeMap::new();
 
         for r in 0..row_count {
-            let excel_row = i64::from(start.0) + i64::try_from(r).unwrap_or(0) + 1;
+            let abs_row = start.0 + u32::try_from(r).unwrap_or(0);
+            let excel_row = i64::from(abs_row) + 1;
             let mut row_cells = Vec::with_capacity(col_count);
             for c in 0..col_count {
                 total_cells = total_cells.saturating_add(1);
@@ -227,6 +260,7 @@ pub fn import_workbook_xlsx(
                         reason: "XLSX cell count limit exceeded".to_owned(),
                     });
                 }
+                let abs_col = start.1 + u32::try_from(c).unwrap_or(0);
                 let cell = match range.get((r, c)) {
                     Some(Data::Empty) | None => RawCell::Empty,
                     Some(Data::Int(v)) => RawCell::Int(*v),
@@ -257,28 +291,106 @@ pub fn import_workbook_xlsx(
                     }
                     Some(Data::Error(_)) => RawCell::Empty,
                 };
+                if !matches!(cell, RawCell::Empty) {
+                    cached_values.insert((abs_row, abs_col), raw_to_formula_val(&cell, is_1904));
+                }
                 row_cells.push(cell);
             }
             raw_rows.push((excel_row, row_cells));
         }
 
-        let sheet_id = format!("s{}", sheets.len() + 1);
-        let sheet = build_imported_sheet(
-            &sheet_id,
-            sheet_name,
-            raw_rows,
+        let sheet_id = format!("s{}", staged_sheets.len() + 1);
+        formula_inputs.push(FormulaSheetInput {
+            sheet_id: sheet_id.clone(),
+            sheet_name: sheet_name.clone(),
+            start_row: start.0,
+            start_col: start.1,
+            cached_values,
+            formulas: formula_map,
+        });
+        staged_sheets.push(RawSheetStage {
+            sheet_id,
+            sheet_name: sheet_name.clone(),
+            start_row: start.0,
+            start_col: start.1,
             col_count,
-            &formula_cols,
+            formula_cols,
+            raw_rows,
+        });
+    }
+
+    if staged_sheets.is_empty() {
+        return Err(AnalyticsError::MalformedSpreadsheet {
+            reason: "XLSX contains no populated visible sheets".to_owned(),
+        });
+    }
+
+    // Topologically evaluate all visible workbook formulas and materialize verified values.
+    let formula_outcome = evaluate_workbook_formulas(&formula_inputs, &hidden_names, is_1904);
+
+    for (coord, val) in &formula_outcome.materialized_values {
+        if let Some(stage) = staged_sheets.get_mut(coord.sheet_idx)
+            && coord.row >= stage.start_row
+            && coord.col >= stage.start_col
+        {
+            let rel_r = (coord.row - stage.start_row) as usize;
+            let rel_c = (coord.col - stage.start_col) as usize;
+            if let Some((_, cells)) = stage.raw_rows.get_mut(rel_r)
+                && let Some(slot) = cells.get_mut(rel_c)
+            {
+                *slot = formula_val_to_raw(val);
+            }
+        }
+    }
+
+    let mut sheets = Vec::with_capacity(staged_sheets.len());
+    for (sheet_idx, stage) in staged_sheets.into_iter().enumerate() {
+        let col_statuses: BTreeMap<usize, FormulaColumnStatus> = formula_outcome
+            .column_statuses
+            .iter()
+            .filter_map(|(&(s_idx, c_off), &st)| (s_idx == sheet_idx).then_some((c_off, st)))
+            .collect();
+        let extra_warnings = formula_outcome
+            .sheet_warnings
+            .get(sheet_idx)
+            .map_or(&[][..], Vec::as_slice);
+        let formula_count = formula_outcome
+            .sheet_formula_counts
+            .get(sheet_idx)
+            .copied()
+            .unwrap_or(0);
+        let discrepancy_count = formula_outcome
+            .sheet_discrepancy_counts
+            .get(sheet_idx)
+            .copied()
+            .unwrap_or(0);
+
+        let sheet = build_imported_sheet(
+            &stage.sheet_id,
+            &stage.sheet_name,
+            stage.raw_rows,
+            stage.col_count,
+            &stage.formula_cols,
+            &col_statuses,
+            extra_warnings,
+            formula_count,
+            discrepancy_count,
             date_system,
             is_1904,
         )?;
         sheets.push(sheet);
     }
 
-    if sheets.is_empty() {
-        return Err(AnalyticsError::MalformedSpreadsheet {
-            reason: "XLSX contains no populated visible sheets".to_owned(),
-        });
+    // Mark workbook-level warning if any cycles or discrepancies were found.
+    if !formula_outcome.graph.cycles.is_empty() {
+        workbook_warnings.push("FORMULA_CYCLE_DETECTED".to_owned());
+    }
+    if formula_outcome
+        .sheet_discrepancy_counts
+        .iter()
+        .any(|&c| c > 0)
+    {
+        workbook_warnings.push("FORMULA_CACHE_DISCREPANCY_DETECTED".to_owned());
     }
 
     Ok(ImportedWorkbook {
@@ -287,7 +399,32 @@ pub fn import_workbook_xlsx(
         hidden_sheet_count: inspection.hidden_sheet_count,
         warnings: workbook_warnings,
         sheets,
+        formula_records: formula_outcome.records,
+        formula_graph: formula_outcome.graph,
     })
+}
+
+fn raw_to_formula_val(cell: &RawCell, is_1904: bool) -> FormulaCellValue {
+    match cell {
+        RawCell::Empty => FormulaCellValue::Empty,
+        RawCell::Int(i) => FormulaCellValue::Int(*i),
+        RawCell::Float(f) => FormulaCellValue::Float(*f),
+        RawCell::Bool(b) => FormulaCellValue::Bool(*b),
+        RawCell::String(s) => FormulaCellValue::String(s.clone()),
+        RawCell::ExcelDate(serial) => {
+            FormulaCellValue::String(excel_serial_to_iso_date(*serial, is_1904))
+        }
+    }
+}
+
+fn formula_val_to_raw(val: &FormulaCellValue) -> RawCell {
+    match val {
+        FormulaCellValue::Empty => RawCell::Empty,
+        FormulaCellValue::Int(i) => RawCell::Int(*i),
+        FormulaCellValue::Float(f) => RawCell::Float(*f),
+        FormulaCellValue::Bool(b) => RawCell::Bool(*b),
+        FormulaCellValue::String(s) => RawCell::String(s.clone()),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -300,12 +437,17 @@ enum RawCell {
     ExcelDate(f64),
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_imported_sheet(
     sheet_id: &str,
     sheet_name: &str,
     mut raw_rows: Vec<(i64, Vec<RawCell>)>,
     col_count: usize,
     formula_cols: &BTreeSet<usize>,
+    col_formula_statuses: &BTreeMap<usize, FormulaColumnStatus>,
+    extra_formula_warnings: &[String],
+    formula_cell_count: u64,
+    formula_discrepancy_count: u64,
     date_system: &str,
     is_1904: bool,
 ) -> Result<ImportedSheet, AnalyticsError> {
@@ -435,6 +577,10 @@ fn build_imported_sheet(
         };
 
         let has_formulas = formula_cols.contains(&col_idx);
+        let formula_status = col_formula_statuses
+            .get(&col_idx)
+            .copied()
+            .unwrap_or(FormulaColumnStatus::None);
         if has_formulas {
             warnings.push(format!("FORMULA_CELLS_DETECTED:c{}", col_idx + 1));
         }
@@ -450,8 +596,15 @@ fn build_imported_sheet(
             nullable: null_count > 0,
             null_count,
             has_formulas,
+            formula_status,
             notes: None,
         });
+    }
+
+    for fw in extra_formula_warnings {
+        if !warnings.contains(fw) {
+            warnings.push(fw.clone());
+        }
     }
 
     if detected_currencies.len() > 1 {
@@ -495,6 +648,8 @@ fn build_imported_sheet(
             header_row: u32::try_from(header_row_num).unwrap_or(1),
             date_system: date_system.to_owned(),
             has_formulas,
+            formula_cell_count,
+            formula_discrepancy_count,
             columns,
         },
         warnings,
