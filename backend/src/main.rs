@@ -114,8 +114,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Arc::clone(&knowledge),
                 ));
                 let rag_cfg = RagConfig {
+                    max_candidates: config.rag_max_candidates,
+                    max_passages: config.rag_max_passages,
+                    broad_max_passages: config.rag_broad_max_passages,
+                    evidence_token_budget: config.rag_evidence_token_budget,
                     output_reserve_tokens: config.chat_max_output_tokens,
                     context_limit_tokens: config.chat_context_limit_tokens,
+                    neighbor_window: config.rag_neighbor_window,
+                    max_neighbor_seeds: config.rag_max_neighbor_seeds,
+                    hybrid_enabled: config.rag_hybrid_enabled,
+                    max_lexical_scan_chunks: config.rag_max_lexical_scan_chunks,
+                    adaptive_enabled: config.rag_adaptive_enabled,
                     ..RagConfig::default()
                 };
                 tracing::info!(model = %model, "RagEngine wired to live HTTP chat adapter");

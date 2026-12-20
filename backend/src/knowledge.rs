@@ -120,6 +120,30 @@ pub trait KnowledgeStore: Send + Sync + fmt::Debug {
         limit: u32,
     ) -> KnowledgeFuture<'a, Result<Vec<KnowledgeHit>, KnowledgeError>>;
 
+    /// Scroll bounded authorized chunks across `scope` without fetching vectors.
+    ///
+    /// Used for full-document stratified coverage and scoped BM25 hybrid retrieval.
+    /// Default returns an empty list so minimal test stubs degrade cleanly to dense-only.
+    fn scroll_scope<'a>(
+        &'a self,
+        _scope: &'a KnowledgeSearchScope,
+        _limit: u32,
+    ) -> KnowledgeFuture<'a, Result<Vec<KnowledgeHit>, KnowledgeError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Fetch specific authorized chunk ordinals belonging to one `revision_id` in `scope`.
+    ///
+    /// Default returns an empty list when neighbor expansion is unavailable.
+    fn scroll_ordinals<'a>(
+        &'a self,
+        _scope: &'a KnowledgeSearchScope,
+        _revision_id: &'a str,
+        _ordinals: &'a [u32],
+    ) -> KnowledgeFuture<'a, Result<Vec<KnowledgeHit>, KnowledgeError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     /// Purge all knowledge points belonging to `owner_id` and `document_id`.
     fn delete_document<'a>(
         &'a self,
@@ -169,6 +193,31 @@ impl KnowledgeStore for UnconfiguredKnowledgeStore {
         _scope: &'a KnowledgeSearchScope,
         _query_vector: Vec<f32>,
         _limit: u32,
+    ) -> KnowledgeFuture<'a, Result<Vec<KnowledgeHit>, KnowledgeError>> {
+        Box::pin(async {
+            Err(KnowledgeError::Unavailable {
+                reason: "QDRANT_URL is not configured".to_owned(),
+            })
+        })
+    }
+
+    fn scroll_scope<'a>(
+        &'a self,
+        _scope: &'a KnowledgeSearchScope,
+        _limit: u32,
+    ) -> KnowledgeFuture<'a, Result<Vec<KnowledgeHit>, KnowledgeError>> {
+        Box::pin(async {
+            Err(KnowledgeError::Unavailable {
+                reason: "QDRANT_URL is not configured".to_owned(),
+            })
+        })
+    }
+
+    fn scroll_ordinals<'a>(
+        &'a self,
+        _scope: &'a KnowledgeSearchScope,
+        _revision_id: &'a str,
+        _ordinals: &'a [u32],
     ) -> KnowledgeFuture<'a, Result<Vec<KnowledgeHit>, KnowledgeError>> {
         Box::pin(async {
             Err(KnowledgeError::Unavailable {
@@ -357,10 +406,67 @@ struct QdrantSearchResponse {
 }
 
 #[derive(Deserialize)]
+struct QdrantScrollResponse {
+    result: QdrantScrollResult,
+}
+
+#[derive(Deserialize)]
+struct QdrantScrollResult {
+    points: Vec<QdrantScrollPoint>,
+    #[serde(default)]
+    next_page_offset: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct QdrantScrollPoint {
+    id: Value,
+    payload: Option<QdrantHitPayload>,
+}
+
+#[derive(Deserialize)]
 struct QdrantScoredPoint {
     id: Value,
     score: f32,
     payload: Option<QdrantHitPayload>,
+}
+
+fn map_verified_point(
+    point_id_val: Value,
+    score: f32,
+    payload: Option<QdrantHitPayload>,
+    scope: &KnowledgeSearchScope,
+    owner_str: &str,
+    allowed_revisions: &BTreeSet<String>,
+) -> Option<KnowledgeHit> {
+    let payload = payload?;
+    if payload.owner_id != owner_str
+        || payload.profile_id != scope.profile_id
+        || !allowed_revisions.contains(&payload.revision_id)
+    {
+        tracing::warn!(
+            point_id = %point_id_val,
+            "discarded out-of-scope Qdrant hit"
+        );
+        return None;
+    }
+    let point_id = match point_id_val {
+        Value::String(s) => s,
+        other => other.to_string(),
+    };
+    Some(KnowledgeHit {
+        point_id,
+        owner_id: scope.owner_id,
+        document_id: payload.document_id,
+        revision_id: payload.revision_id,
+        chunk_id: payload.chunk_id,
+        profile_id: payload.profile_id,
+        score,
+        ordinal: payload.ordinal,
+        content_text: payload.content_text,
+        locator_json: payload.locator_json,
+        normalized_hash: payload.normalized_hash,
+        token_count: payload.token_count,
+    })
 }
 
 #[derive(Deserialize)]
@@ -460,6 +566,23 @@ impl KnowledgeStore for QdrantKnowledgeStore {
                         status: resp.status().as_u16(),
                     });
                 }
+            }
+
+            // Ensure integer payload index for fast exact neighbor-chunk (`ordinal ± window`) lookup.
+            let ordinal_resp = store
+                .apply_auth(store.client.put(&index_url).json(&json!({
+                    "field_name": "ordinal",
+                    "field_schema": "integer"
+                })))
+                .send()
+                .await
+                .map_err(|_| KnowledgeError::Unavailable {
+                    reason: "failed to create Qdrant ordinal payload index".to_owned(),
+                })?;
+            if !ordinal_resp.status().is_success() {
+                return Err(KnowledgeError::UpstreamRejected {
+                    status: ordinal_resp.status().as_u16(),
+                });
             }
 
             Ok(())
@@ -583,39 +706,211 @@ impl KnowledgeStore for QdrantKnowledgeStore {
             // Defense in depth: verify every returned hit strictly matches requested scope.
             let mut hits = Vec::with_capacity(parsed.result.len());
             for point in parsed.result {
-                let Some(payload) = point.payload else {
-                    continue;
-                };
-                if payload.owner_id != owner_str
-                    || payload.profile_id != scope.profile_id
-                    || !allowed_revisions.contains(&payload.revision_id)
-                {
-                    tracing::warn!(
-                        point_id = %point.id,
-                        "discarded out-of-scope Qdrant hit"
-                    );
-                    continue;
+                if let Some(hit) = map_verified_point(
+                    point.id,
+                    point.score,
+                    point.payload,
+                    scope,
+                    &owner_str,
+                    &allowed_revisions,
+                ) {
+                    hits.push(hit);
                 }
-                let point_id = match point.id {
-                    Value::String(s) => s,
-                    other => other.to_string(),
-                };
-                hits.push(KnowledgeHit {
-                    point_id,
-                    owner_id: scope.owner_id,
-                    document_id: payload.document_id,
-                    revision_id: payload.revision_id,
-                    chunk_id: payload.chunk_id,
-                    profile_id: payload.profile_id,
-                    score: point.score,
-                    ordinal: payload.ordinal,
-                    content_text: payload.content_text,
-                    locator_json: payload.locator_json,
-                    normalized_hash: payload.normalized_hash,
-                    token_count: payload.token_count,
+            }
+
+            Ok(hits)
+        })
+    }
+
+    fn scroll_scope<'a>(
+        &'a self,
+        scope: &'a KnowledgeSearchScope,
+        limit: u32,
+    ) -> KnowledgeFuture<'a, Result<Vec<KnowledgeHit>, KnowledgeError>> {
+        Box::pin(async move {
+            let allowed_revisions = validate_scope(scope)?;
+            if limit == 0 || limit > 2_000 {
+                return Err(KnowledgeError::InvalidScope {
+                    reason: "scroll limit must be between 1 and 2000".to_owned(),
                 });
             }
 
+            let revision_list: Vec<&str> = allowed_revisions.iter().map(String::as_str).collect();
+            let owner_str = scope.owner_id.to_string();
+            let url = format!(
+                "{}/collections/{}/points/scroll",
+                self.base_url, self.collection
+            );
+
+            let max_points = limit as usize;
+            let mut hits = Vec::new();
+            let mut offset: Option<Value> = None;
+            let mut seen_offsets: BTreeSet<String> = BTreeSet::new();
+
+            for _ in 0..32 {
+                if hits.len() >= max_points {
+                    break;
+                }
+                let page_limit = (max_points - hits.len()).min(256);
+                let mut body = json!({
+                    "limit": page_limit,
+                    "with_payload": true,
+                    "with_vector": false,
+                    "filter": {
+                        "must": [
+                            { "key": "owner_id", "match": { "value": owner_str } },
+                            { "key": "profile_id", "match": { "value": scope.profile_id } },
+                            { "key": "revision_id", "match": { "any": revision_list } }
+                        ]
+                    }
+                });
+                if let Some(off) = &offset {
+                    body["offset"] = off.clone();
+                }
+
+                let resp = self
+                    .apply_auth(self.client.post(&url).json(&body))
+                    .send()
+                    .await
+                    .map_err(|_| KnowledgeError::Unavailable {
+                        reason: "failed to scroll Qdrant points".to_owned(),
+                    })?;
+
+                if !resp.status().is_success() {
+                    return Err(KnowledgeError::UpstreamRejected {
+                        status: resp.status().as_u16(),
+                    });
+                }
+
+                let parsed: QdrantScrollResponse =
+                    resp.json()
+                        .await
+                        .map_err(|_| KnowledgeError::InvalidResponse {
+                            reason: "could not parse Qdrant scroll JSON".to_owned(),
+                        })?;
+
+                let page_empty = parsed.result.points.is_empty();
+                for point in parsed.result.points {
+                    if let Some(hit) = map_verified_point(
+                        point.id,
+                        0.0,
+                        point.payload,
+                        scope,
+                        &owner_str,
+                        &allowed_revisions,
+                    ) {
+                        hits.push(hit);
+                    }
+                }
+
+                match parsed.result.next_page_offset {
+                    Some(next) if !next.is_null() && !page_empty => {
+                        let key = next.to_string();
+                        if !seen_offsets.insert(key) {
+                            break;
+                        }
+                        offset = Some(next);
+                    }
+                    _ => break,
+                }
+            }
+
+            hits.sort_by(|a, b| {
+                a.document_id
+                    .cmp(&b.document_id)
+                    .then_with(|| a.ordinal.cmp(&b.ordinal))
+                    .then_with(|| a.chunk_id.cmp(&b.chunk_id))
+            });
+            hits.truncate(max_points);
+            Ok(hits)
+        })
+    }
+
+    fn scroll_ordinals<'a>(
+        &'a self,
+        scope: &'a KnowledgeSearchScope,
+        revision_id: &'a str,
+        ordinals: &'a [u32],
+    ) -> KnowledgeFuture<'a, Result<Vec<KnowledgeHit>, KnowledgeError>> {
+        Box::pin(async move {
+            let allowed_revisions = validate_scope(scope)?;
+            let rev = revision_id.trim();
+            if rev.is_empty() || !allowed_revisions.contains(rev) {
+                return Err(KnowledgeError::InvalidScope {
+                    reason: "requested revision_id is not in authorized scope".to_owned(),
+                });
+            }
+            if ordinals.is_empty() {
+                return Ok(Vec::new());
+            }
+
+            let unique_ords: BTreeSet<u32> = ordinals.iter().copied().collect();
+            let ord_vec: Vec<u32> = unique_ords.iter().copied().collect();
+            let single_allowed: BTreeSet<String> = [rev.to_owned()].into_iter().collect();
+            let owner_str = scope.owner_id.to_string();
+            let url = format!(
+                "{}/collections/{}/points/scroll",
+                self.base_url, self.collection
+            );
+
+            let mut hits = Vec::new();
+            for chunk in ord_vec.chunks(64) {
+                let body = json!({
+                    "limit": chunk.len(),
+                    "with_payload": true,
+                    "with_vector": false,
+                    "filter": {
+                        "must": [
+                            { "key": "owner_id", "match": { "value": owner_str } },
+                            { "key": "profile_id", "match": { "value": scope.profile_id } },
+                            { "key": "revision_id", "match": { "value": rev } },
+                            { "key": "ordinal", "match": { "any": chunk } }
+                        ]
+                    }
+                });
+
+                let resp = self
+                    .apply_auth(self.client.post(&url).json(&body))
+                    .send()
+                    .await
+                    .map_err(|_| KnowledgeError::Unavailable {
+                        reason: "failed to scroll Qdrant neighbor ordinals".to_owned(),
+                    })?;
+
+                if !resp.status().is_success() {
+                    return Err(KnowledgeError::UpstreamRejected {
+                        status: resp.status().as_u16(),
+                    });
+                }
+
+                let parsed: QdrantScrollResponse =
+                    resp.json()
+                        .await
+                        .map_err(|_| KnowledgeError::InvalidResponse {
+                            reason: "could not parse Qdrant neighbor scroll JSON".to_owned(),
+                        })?;
+
+                for point in parsed.result.points {
+                    if let Some(hit) = map_verified_point(
+                        point.id,
+                        0.0,
+                        point.payload,
+                        scope,
+                        &owner_str,
+                        &single_allowed,
+                    ) && unique_ords.contains(&hit.ordinal)
+                    {
+                        hits.push(hit);
+                    }
+                }
+            }
+
+            hits.sort_by(|a, b| {
+                a.document_id
+                    .cmp(&b.document_id)
+                    .then_with(|| a.ordinal.cmp(&b.ordinal))
+                    .then_with(|| a.chunk_id.cmp(&b.chunk_id))
+            });
             Ok(hits)
         })
     }
