@@ -181,6 +181,61 @@ fn default_asc() -> SortDirection {
     SortDirection::Asc
 }
 
+/// Supported text matching modes compiled strictly to parameterized `LIKE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextMatchMode {
+    Contains,
+    StartsWith,
+    EndsWith,
+    Like,
+}
+
+/// Nested boolean filter tree supporting AND/OR/NOT, comparisons, ranges, membership,
+/// null checks, and text matching (Phase 4.5.3; bounded to depth 8 and 32 predicates).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FilterExpression {
+    Predicate(FilterSpec),
+    And {
+        items: Vec<FilterExpression>,
+    },
+    Or {
+        items: Vec<FilterExpression>,
+    },
+    Not {
+        item: Box<FilterExpression>,
+    },
+    Between {
+        column: String,
+        low: FilterValue,
+        high: FilterValue,
+        #[serde(default)]
+        negated: bool,
+    },
+    In {
+        column: String,
+        values: Vec<FilterValue>,
+        #[serde(default)]
+        negated: bool,
+    },
+    TextMatch {
+        column: String,
+        mode: TextMatchMode,
+        pattern: String,
+        #[serde(default)]
+        negated: bool,
+    },
+}
+
+/// Post-aggregation `HAVING` predicate over a projected measure alias.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HavingPredicate {
+    pub field: String,
+    pub op: FilterOp,
+    pub value: FilterValue,
+}
+
 /// Provider- and SQL-free typed analytics query plan (`Agent.md` §10).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AnalyticsPlan {
@@ -193,6 +248,10 @@ pub struct AnalyticsPlan {
     pub measures: Vec<MeasureSpec>,
     #[serde(default)]
     pub filters: Vec<FilterSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_expr: Option<FilterExpression>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub having: Vec<HavingPredicate>,
     #[serde(default)]
     pub order: Vec<OrderSpec>,
     #[serde(default = "default_limit")]
