@@ -353,6 +353,18 @@ async fn formula_guard_csv_warnings_and_leading_zeros_work()
 #[tokio::test]
 async fn end_to_end_xlsx_upload_ingest_and_analytics_query_endpoint()
 -> Result<(), Box<dyn std::error::Error>> {
+    exercise_sheet_chat("Sales.xlsx", &build_sales_xlsx(false)?).await
+}
+
+#[tokio::test]
+async fn end_to_end_csv_chat() -> Result<(), Box<dyn std::error::Error>> {
+    exercise_sheet_chat("Sales.csv",b"Date,RevenuePaise\n2026-01-02,125050\n2026-03-31,-5050\n2026-04-01,80000\n2026-06-30,20000\n2027-01-01,990000\n2026-05-14,\n").await
+}
+
+async fn exercise_sheet_chat(
+    filename: &str,
+    bytes: &[u8],
+) -> Result<(), Box<dyn std::error::Error>> {
     let tmp = TempDirGuard::new("zeo-analytics-e2e");
     let db = Database::connect(&tmp.sqlite_url(), 3, 5_000).await?;
     db.migrate().await?;
@@ -396,10 +408,9 @@ async fn end_to_end_xlsx_upload_ingest_and_analytics_query_endpoint()
         true
     );
 
-    // Upload Sales.xlsx -> 202 queued
-    let xlsx_bytes = build_sales_xlsx(false)?;
+    // Upload a synthetic workbook or CSV.
     let boundary = "xlsxboundary1";
-    let body = multipart_body(boundary, "Sales.xlsx", &xlsx_bytes);
+    let body = multipart_body(boundary, filename, bytes);
     let up = app
         .clone()
         .oneshot(
@@ -469,6 +480,7 @@ async fn end_to_end_xlsx_upload_ingest_and_analytics_query_endpoint()
 
     // Owner A runs typed analytics query -> exact paise [120000, 100000]
     let alice_q = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -487,6 +499,130 @@ async fn end_to_end_xlsx_upload_ingest_and_analytics_query_endpoint()
     assert_eq!(q_json["rows_matched"], 5);
     assert_eq!(q_json["truncated"], false);
 
+    let cv =
+        zeo_backend::repositories::conversations_repo::create_conversation(db.pool(), alice, None)
+            .await?;
+    for (mode, question) in [
+        ("auto", "Chart revenue by calendar quarter for 2026."),
+        ("analytics", "Explain revenue by quarter for 2026"),
+        ("mixed", "Chart quarterly revenue in 2026"),
+        (
+            "unsupported",
+            "Revenue by quarter for 2026 excluding refunds",
+        ),
+    ] {
+        let payload = serde_json::json!({"conversation_id":cv.id,"source_ids":[doc_id],"mode":if mode=="unsupported"{"auto"}else{mode},"message":question,"output":["text","table","chart"]});
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/chat")
+                    .header("cookie", &cookie_a)
+                    .header(CSRF_HEADER_NAME, &sess_a.csrf_token)
+                    .header(IDEMPOTENCY_KEY_HEADER, format!("sheet-chat-{mode}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(payload.to_string()))?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let raw = String::from_utf8(response.into_body().collect().await?.to_bytes().to_vec())?;
+        let events = raw
+            .lines()
+            .filter_map(|l| l.strip_prefix("data:"))
+            .map(serde_json::from_str::<Value>)
+            .collect::<Result<Vec<_>, _>>()?;
+        let frame = |kind: &str| {
+            events
+                .iter()
+                .find(|v| v["type"] == kind)
+                .ok_or("missing frame")
+        };
+        if mode == "unsupported" {
+            assert_eq!(frame("run.completed")?["outcome"], "clarification");
+            assert!(frame("table").is_err());
+            continue;
+        }
+        assert_eq!(frame("run.completed")?["outcome"], "answer", "{raw}");
+        let table = frame("table")?;
+        assert_eq!(table["rows"][0]["metric"], 120000);
+        assert_eq!(table["rows"][1]["metric"], 100000);
+        assert_eq!(table["totalMinorUnits"], 220000);
+        assert_eq!(table["rowsMatched"], 5);
+        assert_eq!(table["amountsCounted"], 4);
+        assert_eq!(frame("chart")?["result_id"], table["result_id"]);
+        assert_eq!(frame("chart")?["spec"]["categories"][3], "2026-Q4");
+        assert_eq!(frame("citation")?["result_id"], table["result_id"]);
+        assert!(raw.contains("₹2,200.00"));
+        let path = format!(
+            "/api/v1/runs/{}/results/{}",
+            table["run_id"].as_str().ok_or("run")?,
+            table["result_id"].as_str().ok_or("result")?
+        );
+        for (cookie, status) in [
+            (&cookie_a, StatusCode::OK),
+            (&cookie_b, StatusCode::NOT_FOUND),
+        ] {
+            assert_eq!(
+                app.clone()
+                    .oneshot(
+                        Request::builder()
+                            .uri(&path)
+                            .header("cookie", cookie)
+                            .body(Body::empty())?
+                    )
+                    .await?
+                    .status(),
+                status
+            );
+        }
+    }
+    let history = zeo_backend::repositories::conversations_repo::get_conversation_with_messages(
+        db.pool(),
+        alice,
+        &cv.id,
+        20,
+        0,
+    )
+    .await?;
+    assert_eq!(
+        history.messages[1].reports[0]["table"]["totalMinorUnits"],
+        220000
+    );
+    assert_eq!(history.messages[1].citations[0]["ref"], "S1");
+    let delete = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/documents/{doc_id}"))
+                .header("cookie", &cookie_a)
+                .header(CSRF_HEADER_NAME, &sess_a.csrf_token)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(delete.status(), StatusCode::ACCEPTED);
+    let hidden = zeo_backend::repositories::conversations_repo::get_conversation_with_messages(
+        db.pool(),
+        alice,
+        &cv.id,
+        20,
+        0,
+    )
+    .await?;
+    assert!(hidden.messages[1].reports.is_empty());
+    assert!(hidden.messages[1].citations.is_empty());
+    let table = &history.messages[1].reports[0]["table"];
+    assert!(
+        zeo_backend::repositories::runs_repo::get_run_result(
+            db.pool(),
+            alice,
+            history.messages[1].run_id.as_deref().ok_or("run")?,
+            table["result_id"].as_str().ok_or("result")?
+        )
+        .await
+        .is_err()
+    );
     db.close().await;
     Ok(())
 }

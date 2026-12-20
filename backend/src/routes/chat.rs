@@ -107,6 +107,16 @@ pub async fn post_chat(
         .map_err(|err| map_repo_error(err, &request_id))?
     };
 
+    if authorized_revisions
+        .iter()
+        .any(|r| matches!(r.kind.as_str(), "xlsx" | "csv"))
+        && !matches!(
+            payload.mode,
+            EngineMode::Auto | EngineMode::Mixed | EngineMode::Analytics
+        )
+    {
+        return Err(AppError::InvalidRequest { request_id });
+    }
     let run_id_typed = RunId::generate();
     let run_id_str = run_id_typed.to_string();
 
@@ -153,21 +163,10 @@ pub async fn post_chat(
             let cancel_token = state.active_runs.register(&run_id, &state.shutdown);
             let (tx, rx) = mpsc::channel(SSE_CHANNEL_CAPACITY);
 
-            let rev_map: Vec<(String, String, u32)> = authorized_revisions
-                .iter()
-                .map(|r| {
-                    (
-                        r.document_id.clone(),
-                        r.revision_id.clone(),
-                        r.revision_number,
-                    )
-                })
-                .collect();
-
             let pinned_sources = authorized_revisions
-                .into_iter()
+                .iter()
                 .map(|r| SourceRevisionRef {
-                    source_id: r.document_id,
+                    source_id: r.document_id.clone(),
                     revision: r.revision_number,
                 })
                 .collect();
@@ -209,7 +208,7 @@ pub async fn post_chat(
                         run_id: task_run_id,
                         run_id_typed,
                         model_str,
-                        rev_map,
+                        revisions: authorized_revisions,
                         cancel: task_cancel,
                         heartbeat_every,
                         deadline,
@@ -233,7 +232,7 @@ struct SseRunContext {
     run_id: String,
     run_id_typed: RunId,
     model_str: String,
-    rev_map: Vec<(String, String, u32)>,
+    revisions: Vec<documents_repo::AuthorizedRevision>,
     cancel: tokio_util::sync::CancellationToken,
     heartbeat_every: Duration,
     deadline: Duration,
@@ -266,7 +265,7 @@ async fn send_event(
     tx.send(frame).await.is_ok()
 }
 
-async fn drive_sse_run(ctx: SseRunContext, engine_request: EngineRequest) {
+async fn drive_sse_run(ctx: SseRunContext, mut engine_request: EngineRequest) {
     let mut seq = 0u64;
     let _ = runs_repo::transition_run_state(ctx.db.pool(), ctx.owner_id, &ctx.run_id, "executing")
         .await;
@@ -320,11 +319,6 @@ async fn drive_sse_run(ctx: SseRunContext, engine_request: EngineRequest) {
     }
 
     let (event_tx, mut event_rx) = mpsc::channel(SSE_CHANNEL_CAPACITY);
-    let mut engine_fut = std::pin::pin!(ctx.state.engine.execute_stream(
-        engine_request,
-        ctx.cancel.clone(),
-        event_tx,
-    ));
     let mut heartbeat = tokio::time::interval(ctx.heartbeat_every);
     heartbeat.tick().await; // consume immediate first tick
     let deadline_sleep = tokio::time::sleep(ctx.deadline);
@@ -340,7 +334,80 @@ async fn drive_sse_run(ctx: SseRunContext, engine_request: EngineRequest) {
     let mut engine_done = false;
     let mut engine_err: Option<EngineError> = None;
 
-    loop {
+    let sheets: Vec<_> = ctx
+        .revisions
+        .iter()
+        .filter(|r| matches!(r.kind.as_str(), "xlsx" | "csv"))
+        .collect();
+    let mut skip_engine = false;
+    let mut sheet_ref = None;
+    if engine_request.mode == EngineMode::Analytics
+        || (!sheets.is_empty()
+            && matches!(engine_request.mode, EngineMode::Auto | EngineMode::Mixed))
+    {
+        let mixed =
+            sheets.len() < ctx.revisions.len() && engine_request.mode != EngineMode::Analytics;
+        let calculation = crate::analytics::answer(
+            &ctx.state,
+            &engine_request,
+            &sheets,
+            mixed,
+            ctx.cancel.clone(),
+        );
+        let answer = tokio::select! {
+            _=ctx.cancel.cancelled()=>{terminal_cancelled=Some("cancelled_by_user".into());None}
+            _=&mut deadline_sleep=>{ctx.cancel.cancel(); terminal_failure=Some(("DEADLINE_EXCEEDED".into(),true));None}
+            result=calculation=>match result{Ok(answer)=>Some(answer),Err(())=>{terminal_failure=Some(("CALCULATION_FAILED".into(),false));None}}
+        };
+        if let Some(mut answer) = answer {
+            sheet_ref = answer.reference;
+            skip_engine = !mixed || sheet_ref.is_none();
+            terminal_outcome = Some(answer.outcome);
+            if !skip_engine {
+                engine_request
+                    .scope
+                    .pinned_sources
+                    .retain(|p| !sheets.iter().any(|s| s.document_id == p.source_id));
+                engine_request.mode = EngineMode::Documents;
+                engine_request.outputs = vec![OutputKind::Text, OutputKind::Citations];
+                let question = engine_request
+                    .message
+                    .split_once(';')
+                    .map_or(engine_request.message.as_str(), |(_, q)| q);
+                engine_request.message = format!(
+                    "Report only what the documents say about this question. Do not infer spreadsheet values or compare against unseen data. {question}"
+                );
+                answer.text.push_str("\n\n**Document evidence**\n\n");
+            }
+            accumulated_text = answer.text;
+            answer
+                .frames
+                .push(serde_json::json!({"type":"text.delta","text":accumulated_text}));
+            for mut frame in answer.frames {
+                frame["run_id"] = serde_json::json!(ctx.run_id);
+                frame["v"] = serde_json::json!(1);
+                if !send_event_cancellable(
+                    &ctx.tx,
+                    &ctx.cancel,
+                    &mut seq,
+                    frame["type"].as_str().unwrap_or_default(),
+                    &frame,
+                )
+                .await
+                {
+                    terminal_cancelled = Some("client_disconnected".into());
+                    break;
+                }
+            }
+        }
+    }
+    let mut engine_fut = std::pin::pin!(async {
+        ctx.state
+            .engine
+            .execute_stream(engine_request, ctx.cancel.clone(), event_tx)
+            .await
+    });
+    while !skip_engine && terminal_failure.is_none() && terminal_cancelled.is_none() {
         tokio::select! {
             res = &mut engine_fut, if !engine_done => {
                 engine_done = true;
@@ -387,35 +454,20 @@ async fn drive_sse_run(ctx: SseRunContext, engine_request: EngineRequest) {
                     EngineEventPayload::Citation {
                         source_ref,
                         source_id,
-                        locator,
-                        excerpt,
-                        ..
+                        revision,chunk_id,qdrant_point_id,excerpt,..
                     } => {
-                        if let Some((_, rev_id, _)) = ctx
-                            .rev_map
-                            .iter()
-                            .find(|(doc_id, _, _)| doc_id == source_id)
-                        {
-                            let loc_json = serde_json::json!({ "locator": locator }).to_string();
-                            let ev_hash = sha256_hex(excerpt.as_deref().unwrap_or_default().as_bytes());
-                            let _ = runs_repo::record_run_source(
-                                ctx.db.pool(),
-                                NewRunSource {
-                                    owner_id: ctx.owner_id,
-                                    run_id: &ctx.run_id,
-                                    source_ref,
-                                    document_id: source_id,
-                                    revision_id: rev_id,
-                                    chunk_id: None,
-                                    qdrant_point_id: None,
-                                    result_id: None,
-                                    locator_json: &loc_json,
-                                    evidence_hash: &ev_hash,
-                                },
-                            )
-                            .await;
-                            source_refs.push(source_ref.clone());
+                        let Some(pin)=ctx.revisions.iter().find(|r|r.document_id==*source_id && r.revision_number==*revision) else{
+                            terminal_failure=Some(("STALE_REVISION".into(),false));break;
+                        };
+                        let (_,citation)=encode_engine_event(&ctx.run_id_typed,&ev.payload);
+                        if runs_repo::record_run_source(ctx.db.pool(), NewRunSource {
+                            owner_id:ctx.owner_id,run_id:&ctx.run_id,source_ref,document_id:source_id,
+                            revision_id:&pin.revision_id,chunk_id:Some(chunk_id),qdrant_point_id:Some(qdrant_point_id),
+                            result:None,locator_json:&citation.to_string(),evidence_hash:&sha256_hex(excerpt.as_deref().unwrap_or_default().as_bytes())
+                        }).await.is_err(){
+                            terminal_failure=Some(("STALE_REVISION".into(),false));break;
                         }
+                        source_refs.push(source_ref.clone());
                     }
                     EngineEventPayload::Metrics {
                         output_tokens: ot, ..
@@ -427,7 +479,7 @@ async fn drive_sse_run(ctx: SseRunContext, engine_request: EngineRequest) {
                         source_refs: refs,
                         ..
                     } => {
-                        terminal_outcome = Some(*outcome);
+                        terminal_outcome = Some(if sheet_ref.is_some() && (*outcome!=OutcomeKind::Answer || terminal_outcome!=Some(OutcomeKind::Answer)){OutcomeKind::Partial}else{*outcome});
                         completed_source_refs = Some(refs.clone());
                         continue; // Hold until atomic DB commit finishes.
                     }
@@ -472,7 +524,6 @@ async fn drive_sse_run(ctx: SseRunContext, engine_request: EngineRequest) {
                 run_id = %ctx.run_id,
                 error_code = code,
                 retryable,
-                error = %err,
                 "engine run ended with error"
             );
         }
@@ -556,7 +607,8 @@ async fn drive_sse_run(ctx: SseRunContext, engine_request: EngineRequest) {
         match finish {
             Ok(done) if done.applied => {
                 let message_id = done.message_id.unwrap_or_default();
-                let final_refs = completed_source_refs.unwrap_or(source_refs);
+                let mut final_refs = completed_source_refs.unwrap_or(source_refs);
+                final_refs.extend(sheet_ref);
                 let data =
                     run_completed_payload(&ctx.run_id, &outcome_str, &message_id, &final_refs);
                 let _ = send_event(&ctx.tx, &mut seq, "run.completed", &data).await;

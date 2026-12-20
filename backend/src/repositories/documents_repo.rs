@@ -58,6 +58,8 @@ pub struct DatasetSchemaView {
 /// Pinned immutable revision authorized for a run before calling Qdrant/engine.
 #[derive(Debug, Clone)]
 pub struct AuthorizedRevision {
+    pub kind: String,
+    pub display_name: String,
     pub document_id: String,
     pub revision_id: String,
     pub revision_number: u32,
@@ -343,7 +345,7 @@ pub async fn resolve_authorized_revisions(
 
     for doc_id in source_ids {
         let row = sqlx::query(
-            "SELECT d.id, d.visibility, d.active_revision, r.id AS revision_id, r.import_state, r.qdrant_collection
+            "SELECT d.id, d.kind, d.display_name, d.visibility, d.active_revision, r.id AS revision_id, r.import_state, r.qdrant_collection
              FROM documents d
              LEFT JOIN revisions r
                ON r.document_id = d.id AND r.owner_id = d.owner_id AND r.revision_number = d.active_revision
@@ -381,6 +383,8 @@ pub async fn resolve_authorized_revisions(
             .map_err(|_| RepoError::InvalidInput("revision_number out of range"))?;
 
         pinned.push(AuthorizedRevision {
+            kind: row.try_get("kind")?,
+            display_name: row.try_get("display_name")?,
             document_id: doc_id.clone(),
             revision_id,
             revision_number,
@@ -389,4 +393,55 @@ pub async fn resolve_authorized_revisions(
     }
 
     Ok(pinned)
+}
+
+/// Authorized dataset snapshot metadata and schema required for read-only query execution.
+#[derive(Debug, Clone)]
+pub struct AuthorizedDatasetSnapshot {
+    pub schema_json: String,
+    pub snapshot_key: String,
+    pub snapshot_hash: String,
+    pub warnings_json: String,
+}
+
+/// Authorize a dataset snapshot strictly by `owner_id`, active document, and ready `revision_number`.
+///
+/// Missing or cross-owner datasets fail with `RepoError::NotFound`.
+pub async fn get_authorized_dataset_snapshot(
+    pool: &SqlitePool,
+    owner_id: OwnerId,
+    dataset_id: &str,
+    sheet_id: &str,
+    revision_number: u32,
+) -> Result<AuthorizedDatasetSnapshot, RepoError> {
+    let row = sqlx::query(
+        "SELECT ds.schema_json, ds.snapshot_key, ds.snapshot_hash, ds.warnings_json
+         FROM datasets ds
+         INNER JOIN revisions r ON r.id = ds.revision_id AND r.owner_id = ds.owner_id
+         INNER JOIN documents d ON d.id = r.document_id AND d.owner_id = r.owner_id
+         WHERE ds.id = ?
+           AND ds.owner_id = ?
+           AND ds.sheet_id = ?
+           AND r.revision_number = ?
+           AND r.import_state = 'ready'
+           AND d.visibility = 'active' AND d.active_revision = r.revision_number
+         LIMIT 1",
+    )
+    .bind(dataset_id)
+    .bind(owner_id.to_string())
+    .bind(sheet_id)
+    .bind(i64::from(revision_number))
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(row) = row else {
+        return Err(RepoError::NotFound);
+    };
+
+    Ok(AuthorizedDatasetSnapshot {
+        schema_json: row.try_get("schema_json")?,
+        snapshot_key: row.try_get("snapshot_key")?,
+        snapshot_hash: row.try_get("snapshot_hash")?,
+        warnings_json: row.try_get("warnings_json")?,
+    })
 }

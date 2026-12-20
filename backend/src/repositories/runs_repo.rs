@@ -114,7 +114,7 @@ pub struct NewRunSource<'a> {
     pub revision_id: &'a str,
     pub chunk_id: Option<&'a str>,
     pub qdrant_point_id: Option<&'a str>,
-    pub result_id: Option<&'a str>,
+    pub result: Option<(&'a str, &'a Value)>,
     pub locator_json: &'a str,
     pub evidence_hash: &'a str,
 }
@@ -294,11 +294,25 @@ pub async fn transition_run_state(
 pub async fn record_run_source(pool: &SqlitePool, src: NewRunSource<'_>) -> Result<(), RepoError> {
     let id = format!("rsrc_{}", Uuid::new_v4().simple());
     let now = utc_now_iso8601();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM documents d JOIN revisions r ON r.document_id=d.id AND r.owner_id=d.owner_id
+        WHERE d.id=? AND d.owner_id=? AND d.visibility='active' AND r.id=? AND r.revision_number=d.active_revision AND r.import_state='ready')")
+        .bind(src.document_id).bind(src.owner_id.to_string()).bind(src.revision_id).fetch_one(&mut *tx).await?;
+    if !active {
+        return Err(RepoError::StaleRevision);
+    }
+    // Small bounded reports are inline in the result envelope, never a client-supplied path.
+    if let Some((result_id, report)) = src.result {
+        let body = report.to_string();
+        sqlx::query("INSERT INTO results(id,owner_id,run_id,result_type,blob_key,content_hash,provenance_json,created_at)
+            VALUES(?,?,?,'analytics','inline',?,?,?)")
+            .bind(result_id).bind(src.owner_id.to_string()).bind(src.run_id)
+            .bind(crate::auth::sha256_hex(body.as_bytes())).bind(body).bind(&now).execute(&mut *tx).await?;
+    }
     sqlx::query(
         "INSERT INTO run_sources
          (id, owner_id, run_id, source_ref, document_id, revision_id, chunk_id, result_id, locator_json, evidence_hash, qdrant_point_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(run_id, source_ref) DO NOTHING",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(id)
     .bind(src.owner_id.to_string())
@@ -307,13 +321,14 @@ pub async fn record_run_source(pool: &SqlitePool, src: NewRunSource<'_>) -> Resu
     .bind(src.document_id)
     .bind(src.revision_id)
     .bind(src.chunk_id)
-    .bind(src.result_id)
+    .bind(src.result.map(|r|r.0))
     .bind(src.locator_json)
     .bind(src.evidence_hash)
     .bind(src.qdrant_point_id)
     .bind(&now)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -602,6 +617,8 @@ pub async fn get_run_result(
         "SELECT id, run_id, result_type, content_hash, provenance_json, expires_at, created_at
          FROM results
          WHERE id = ? AND run_id = ? AND owner_id = ?
+         AND EXISTS (SELECT 1 FROM runs r WHERE r.id=results.run_id AND r.owner_id=results.owner_id AND r.state='completed')
+         AND NOT EXISTS (SELECT 1 FROM run_sources s JOIN documents d ON d.id=s.document_id AND d.owner_id=s.owner_id WHERE s.run_id=results.run_id AND d.visibility<>'active')
          LIMIT 1",
     )
     .bind(result_id)

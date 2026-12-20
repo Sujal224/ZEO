@@ -151,6 +151,8 @@ impl EnginePort for DeterministicEngine {
                     v: EVENT_SCHEMA_VERSION,
                     run_id,
                     payload: EngineEventPayload::Citation {
+                        chunk_id: "chunk_fixture".into(),
+                        qdrant_point_id: "point_fixture".into(),
                         source_ref: "S1".to_owned(),
                         source_id,
                         revision,
@@ -725,6 +727,22 @@ async fn cross_owner_isolation_and_document_tombstone_work()
         .await?;
     assert_eq!(upload_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
 
+    let history = zeo_backend::repositories::conversations_repo::get_conversation_with_messages(
+        db.pool(),
+        alice,
+        &cv_id,
+        20,
+        0,
+    )
+    .await?;
+    let citation = &history.messages[1].citations[0];
+    assert_eq!(citation["excerpt"], "Unopened items return in 30 days.");
+    assert_eq!(citation["locator"], "page 2");
+    let source =
+        zeo_backend::repositories::runs_repo::get_run_source(db.pool(), alice, &run_id, "S1")
+            .await?;
+    assert_eq!(source.chunk_id.as_deref(), Some("chunk_fixture"));
+    assert_eq!(source.qdrant_point_id.as_deref(), Some("point_fixture"));
     // Owner A deletes doc_a1 -> tombstoned, Qdrant cleanup invoked, assistant msg scrubbed
     let del_resp = app
         .clone()
@@ -771,6 +789,7 @@ async fn cross_owner_isolation_and_document_tombstone_work()
         .await?;
     let conv_json = read_json(conv_after).await?;
     assert_eq!(conv_json["messages"][1]["content"], "");
+    assert_eq!(conv_json["messages"][1]["citations"], json!([]));
     assert_eq!(conv_json["messages"][1]["hidden_reason"], "source_deleted");
 
     // Repeated DELETE is idempotent

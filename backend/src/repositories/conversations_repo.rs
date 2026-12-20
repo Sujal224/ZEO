@@ -28,6 +28,8 @@ pub struct MessageRecord {
     pub outcome: Option<String>,
     pub status: String,
     pub run_id: Option<String>,
+    pub citations: Vec<serde_json::Value>,
+    pub reports: Vec<serde_json::Value>,
     pub hidden_reason: Option<String>,
     pub created_at: String,
 }
@@ -134,8 +136,15 @@ pub async fn get_conversation_with_messages(
     };
 
     let msg_rows = sqlx::query(
-        "SELECT id, sequence_number, role, content, outcome, status, run_id, hidden_reason, created_at
-         FROM messages
+        "SELECT id, sequence_number, role, content, outcome, status, run_id, hidden_reason, created_at,
+          (SELECT json_group_array(json(s.locator_json)) FROM run_sources s
+           JOIN documents d ON d.id=s.document_id AND d.owner_id=s.owner_id
+           WHERE s.owner_id=m.owner_id AND s.run_id=m.run_id AND d.visibility='active'
+           AND m.role='assistant' AND m.hidden_reason IS NULL AND json_extract(s.locator_json,'$.ref') IS NOT NULL) citations,
+          (SELECT json_group_array(json(r.provenance_json)) FROM results r
+           WHERE r.owner_id=m.owner_id AND r.run_id=m.run_id AND r.result_type='analytics' AND r.blob_key='inline'
+           AND m.role='assistant' AND m.hidden_reason IS NULL) reports
+         FROM messages m
          WHERE conversation_id = ? AND owner_id = ?
          ORDER BY sequence_number ASC
          LIMIT ? OFFSET ?",
@@ -165,6 +174,8 @@ pub async fn get_conversation_with_messages(
             outcome: row.try_get("outcome")?,
             status: row.try_get("status")?,
             run_id: row.try_get("run_id")?,
+            citations: serde_json::from_str(row.try_get("citations")?).unwrap_or_default(),
+            reports: serde_json::from_str(row.try_get("reports")?).unwrap_or_default(),
             hidden_reason,
             created_at: row.try_get("created_at")?,
         });
