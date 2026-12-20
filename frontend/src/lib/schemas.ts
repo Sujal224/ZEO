@@ -1,11 +1,17 @@
 import { z } from "zod";
-import { ChartSpecSchema, TablePayloadSchema } from "./analytics/contracts";
+import {
+  ChartSpecSchema,
+  TablePayloadSchema,
+  WorkbookResolvedEventSchema,
+} from "./analytics/contracts";
 export {
   ChartKindSchema,
   ChartSpecSchema,
   TableCellSchema,
   TableColumnSchema,
   TablePayloadSchema,
+  WorkbookResolvedEventSchema,
+  WorkbookSheetSummarySchema,
 } from "./analytics/contracts";
 export type {
   ChartKind,
@@ -13,6 +19,8 @@ export type {
   TableCell,
   TableColumn,
   TablePayload,
+  WorkbookResolvedEvent,
+  WorkbookSheetSummary,
 } from "./analytics/contracts";
 
 export const ModeSchema = z.enum([
@@ -218,6 +226,7 @@ export const RunCancelledEventSchema = z.object({
 export const StreamEventSchema = z.discriminatedUnion("type", [
   RunStartedEventSchema,
   StageEventSchema,
+  WorkbookResolvedEventSchema,
   CitationEventSchema,
   TextDeltaEventSchema,
   TableEventSchema,
