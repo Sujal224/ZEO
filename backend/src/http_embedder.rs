@@ -231,6 +231,7 @@ impl HttpEmbedder {
         let mut last_err: Option<EmbeddingError> = None;
         let max_attempts = self.config.max_retries.saturating_add(1);
 
+        let mut retried_json = false;
         for attempt in 0..max_attempts {
             let mut req = self
                 .client
@@ -282,12 +283,19 @@ impl HttpEmbedder {
                 return Err(e);
             }
 
-            let parsed: EmbeddingsResponse =
-                resp.json()
-                    .await
-                    .map_err(|_| EmbeddingError::InvalidVector {
+            let parsed: EmbeddingsResponse = match resp.json().await {
+                Ok(parsed) => parsed,
+                Err(_) if !retried_json && attempt + 1 < max_attempts => {
+                    retried_json = true;
+                    tokio::time::sleep(self.backoff_for_attempt(attempt)).await;
+                    continue;
+                }
+                Err(_) => {
+                    return Err(EmbeddingError::InvalidVector {
                         reason: "malformed embeddings JSON response".to_owned(),
-                    })?;
+                    });
+                }
+            };
 
             if self.config.verify_model_name
                 && let Some(returned_model) = parsed.model.as_deref()

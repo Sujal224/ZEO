@@ -318,7 +318,10 @@ paths:
         - $ref: "#/components/parameters/Limit"
       responses:
         "200":
-          description: Conversation detail with paged messages
+          description: >
+            Paged messages include citations (ref, source_id, revision, label, optional
+            locator, page, excerpt) and reports (table, nullable chart, plan,
+            plan_hash, compiler_version). Hidden messages return empty arrays.
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
@@ -383,6 +386,17 @@ paths:
 
   /api/v1/chat:
     post:
+      description: >
+        Auto, analytics and mixed accept a single CSV or single-sheet XLSX.
+        Use a named aggregate and optional grouping and calendar year.
+        In mixed questions separate the calculation and document question with a semicolon.
+        Unknown filters and ambiguous columns produce a clarification.
+        A spreadsheet citation, table and optional chart share one result_id.
+        Table includes columns (key, label, type, optional currency and minorUnitDigits),
+        rows, truncated, rowsMatched, provenance and optional amountsCounted and
+        totalMinorUnits. Integers outside the safe JavaScript range are decimal strings.
+        Chart spec includes kind, x, y, title, missing, optional currency,
+        minor_unit_digits and categories. Missing categories are gaps.
       summary: Start or idempotently replay a chat run (SSE stream or JSON status)
       parameters:
         - $ref: "#/components/parameters/CsrfToken"

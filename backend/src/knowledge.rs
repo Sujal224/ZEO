@@ -100,6 +100,9 @@ pub struct KnowledgeHit {
 
 /// Object-safe contract for ZEO's primary knowledge & retrieval store.
 pub trait KnowledgeStore: Send + Sync + fmt::Debug {
+    fn collection_name(&self) -> &str {
+        "unconfigured"
+    }
     /// Report live readiness without mutating collections.
     fn health(&self) -> KnowledgeFuture<'_, KnowledgeStatus>;
 
@@ -484,6 +487,9 @@ struct QdrantHitPayload {
 }
 
 impl KnowledgeStore for QdrantKnowledgeStore {
+    fn collection_name(&self) -> &str {
+        self.collection()
+    }
     fn health(&self) -> KnowledgeFuture<'_, KnowledgeStatus> {
         let url = format!("{}/readyz", self.base_url);
         let req = self.apply_auth(self.client.get(url));

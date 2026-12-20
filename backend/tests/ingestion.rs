@@ -103,11 +103,15 @@ impl Embedder for DeterministicTestEmbedder {
 
 #[derive(Debug, Default)]
 struct InMemoryKnowledge {
+    deleted_revisions: Mutex<Vec<String>>,
     chunks: Arc<Mutex<Vec<KnowledgeChunk>>>,
     ensured_count: Arc<Mutex<usize>>,
 }
 
 impl KnowledgeStore for InMemoryKnowledge {
+    fn collection_name(&self) -> &str {
+        "test_collection"
+    }
     fn health(&self) -> KnowledgeFuture<'_, KnowledgeStatus> {
         Box::pin(async { KnowledgeStatus::Ready })
     }
@@ -208,6 +212,9 @@ impl KnowledgeStore for InMemoryKnowledge {
         revision_id: &'a str,
     ) -> KnowledgeFuture<'a, Result<(), KnowledgeError>> {
         let rev = revision_id.to_owned();
+        if let Ok(mut deleted) = self.deleted_revisions.lock() {
+            deleted.push(rev.clone());
+        }
         let store = Arc::clone(&self.chunks);
         Box::pin(async move {
             if let Ok(mut guard) = store.lock() {
@@ -626,7 +633,7 @@ async fn upload_ingest_publish_search_reindex_stale_lease_and_assets_work()
     assert_eq!(status_json["stage"], "ready");
     assert_eq!(status_json["active_revision"], 1);
     assert_eq!(status_json["vector_count"], 2);
-    assert_eq!(status_json["qdrant_collection"], "profile:test-4-v1");
+    assert_eq!(status_json["qdrant_collection"], "test_collection");
 
     // Re-uploading identical bytes under a new key -> 200 duplicate active
     let dup_resp = app
@@ -1031,7 +1038,7 @@ async fn verify_lease_expiration_retry_backoff_and_dead_letter_queue()
         delay: Duration::ZERO,
     });
 
-    let (_doc_retry, _rev_retry, job_retry) = enqueue_txt_fixture(
+    let (_doc_retry, rev_retry, job_retry) = enqueue_txt_fixture(
         &db,
         &blobs,
         alice,
@@ -1089,6 +1096,12 @@ async fn verify_lease_expiration_retry_backoff_and_dead_letter_queue()
         "backoff must push next_attempt_at further out: {due2} vs {due1}"
     );
 
+    assert!(
+        knowledge
+            .deleted_revisions
+            .lock()
+            .is_ok_and(|v| !v.contains(&rev_retry))
+    );
     // Fast-forward due time, fail attempt 3 (max_attempts = 3) -> terminal dead-letter 'failed'.
     sqlx::query("UPDATE jobs SET next_attempt_at = '2000-01-01T00:00:00Z' WHERE id = ?")
         .bind(&job_retry)
@@ -1108,6 +1121,12 @@ async fn verify_lease_expiration_retry_backoff_and_dead_letter_queue()
             .fetch_one(db.pool())
             .await?;
     assert_eq!(stage3, "failed");
+    assert!(
+        knowledge
+            .deleted_revisions
+            .lock()
+            .is_ok_and(|v| v.contains(&rev_retry))
+    );
     assert_eq!(attempts3, 3);
     assert!(
         jobs_repo::claim_next_due_job(db.pool(), 60)

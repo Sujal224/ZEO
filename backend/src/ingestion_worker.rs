@@ -330,18 +330,7 @@ pub async fn execute_claimed_job(
                     reason = %reason,
                     "embedding batch failed during document ingestion"
                 );
-                let _ = jobs_repo::fail_or_retry_job(
-                    db.pool(),
-                    &job.job_id,
-                    &job.lease_token,
-                    &job.revision_id,
-                    job.attempts,
-                    job.max_attempts,
-                    code,
-                    retryable,
-                    "failed",
-                )
-                .await;
+                fail_indexing(db, knowledge.as_ref(), &job, code, retryable).await?;
                 return Ok(WorkerStepResult::Failed {
                     job_id: job.job_id,
                     error_code: code.to_owned(),
@@ -355,18 +344,7 @@ pub async fn execute_claimed_job(
                 EmbeddingError::DimensionMismatch { .. } => "EMBEDDING_DIM_MISMATCH",
                 _ => "EMBEDDING_INVALID_VECTOR",
             };
-            let _ = jobs_repo::fail_or_retry_job(
-                db.pool(),
-                &job.job_id,
-                &job.lease_token,
-                &job.revision_id,
-                job.attempts,
-                job.max_attempts,
-                code,
-                false,
-                "failed",
-            )
-            .await;
+            fail_indexing(db, knowledge.as_ref(), &job, code, false).await?;
             return Ok(WorkerStepResult::Failed {
                 job_id: job.job_id,
                 error_code: code.to_owned(),
@@ -395,18 +373,7 @@ pub async fn execute_claimed_job(
         match knowledge.upsert_chunks(payload_chunks).await {
             Ok(n) => total_upserted = total_upserted.saturating_add(n),
             Err(_) => {
-                let _ = jobs_repo::fail_or_retry_job(
-                    db.pool(),
-                    &job.job_id,
-                    &job.lease_token,
-                    &job.revision_id,
-                    job.attempts,
-                    job.max_attempts,
-                    "QDRANT_UPSERT_FAILED",
-                    true,
-                    "failed",
-                )
-                .await;
+                fail_indexing(db, knowledge.as_ref(), &job, "QDRANT_UPSERT_FAILED", true).await?;
                 return Ok(WorkerStepResult::Failed {
                     job_id: job.job_id,
                     error_code: "QDRANT_UPSERT_FAILED".to_owned(),
@@ -428,18 +395,7 @@ pub async fn execute_claimed_job(
     .await;
 
     if total_upserted != chunks.len() {
-        let _ = jobs_repo::fail_or_retry_job(
-            db.pool(),
-            &job.job_id,
-            &job.lease_token,
-            &job.revision_id,
-            job.attempts,
-            job.max_attempts,
-            "VECTOR_COUNT_MISMATCH",
-            true,
-            "failed",
-        )
-        .await;
+        fail_indexing(db, knowledge.as_ref(), &job, "VECTOR_COUNT_MISMATCH", true).await?;
         return Ok(WorkerStepResult::Failed {
             job_id: job.job_id,
             error_code: "VECTOR_COUNT_MISMATCH".to_owned(),
@@ -447,7 +403,7 @@ pub async fn execute_claimed_job(
     }
 
     let manifest = manifest_hash(&chunks);
-    let qdrant_collection = format!("profile:{profile_id}");
+    let qdrant_collection = knowledge.collection_name();
 
     // 5. ATOMIC PUBLISH: verify active lease + active doc + expected previous revision.
     let published = jobs_repo::publish_revision_atomic(
@@ -461,7 +417,7 @@ pub async fn execute_claimed_job(
             revision_number: job.revision_number,
             expected_previous_revision: job.expected_previous_revision,
             embedding_profile: &profile_id,
-            qdrant_collection: &qdrant_collection,
+            qdrant_collection,
             vector_count: i64::try_from(total_upserted).unwrap_or(0),
             page_or_row_count: extraction.page_or_unit_count,
             manifest_hash: &manifest,
@@ -807,4 +763,35 @@ async fn execute_spreadsheet_job(
         revision_id: job.revision_id.clone(),
         vector_count: 0,
     })
+}
+async fn fail_indexing(
+    db: &Database,
+    knowledge: &dyn KnowledgeStore,
+    job: &jobs_repo::ClaimedJob,
+    code: &str,
+    retryable: bool,
+) -> Result<(), sqlx::Error> {
+    let applied = jobs_repo::fail_or_retry_job(
+        db.pool(),
+        &job.job_id,
+        &job.lease_token,
+        &job.revision_id,
+        job.attempts,
+        job.max_attempts,
+        code,
+        retryable,
+        "failed",
+    )
+    .await
+    .map_err(repo_to_sqlx)?;
+    if applied
+        && (!retryable || job.attempts >= job.max_attempts)
+        && knowledge
+            .delete_revision(job.owner_id, &job.revision_id)
+            .await
+            .is_err()
+    {
+        tracing::warn!(job_id=%job.job_id,"failed to clean up staged vectors");
+    }
+    Ok(())
 }

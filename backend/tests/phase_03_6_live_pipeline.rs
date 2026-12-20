@@ -342,6 +342,11 @@ async fn http_embedder_validates_dims_model_retries_timeout_prefixes_and_redacti
                 if first_text.contains("trigger_timeout") {
                     tokio::time::sleep(Duration::from_millis(250)).await;
                 }
+                if first_text.contains("trigger_malformed")
+                    && counter.fetch_add(1, Ordering::SeqCst) == 0
+                {
+                    return (StatusCode::OK, Json(json!({"unexpected":true})));
+                }
                 if first_text.contains("trigger_retry")
                     && counter.fetch_add(1, Ordering::SeqCst) == 0
                 {
@@ -397,6 +402,9 @@ async fn http_embedder_validates_dims_model_retries_timeout_prefixes_and_redacti
             .unwrap_or(false)
     );
 
+    retry_attempts.store(0, Ordering::SeqCst);
+    assert_eq!(embedder.encode_query("trigger_malformed").await?.len(), 4);
+    assert_eq!(retry_attempts.load(Ordering::SeqCst), 2);
     // Document prefix applied & out-of-order batch reconstructed.
     let docs = vec!["alpha".to_owned(), "beta".to_owned()];
     let d_vecs = embedder.encode_documents(&docs).await?;

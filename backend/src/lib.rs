@@ -5,6 +5,7 @@
 //! This crate owns HTTP transport, auth/CSRF, SQLite operational repositories,
 //! private `BlobStore`, Qdrant client, durable job workers, SSE framing, and lifecycle.
 
+pub mod analytics;
 pub mod app;
 pub mod auth;
 pub mod blob_store;
@@ -25,7 +26,7 @@ pub mod streaming;
 pub mod telemetry;
 
 // Clean re-exports from `zeo-engine` so backend callers & tests stay concise.
-pub use zeo_engine::{analytics, embeddings, ingestion};
+pub use zeo_engine::{embeddings, ingestion};
 
 pub use app::build_router;
 pub use auth::{
