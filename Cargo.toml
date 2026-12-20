@@ -2,7 +2,7 @@
 resolver = "2"
 members = [
     "backend",
-    "zeo-core",
+    "ZeoTopia",
     "security",
 ]
 
@@ -25,7 +25,7 @@ todo = "warn"
 unimplemented = "warn"
 
 [workspace.dependencies]
-zeo-engine = { path = "zeo-core" }
+zeo-engine = { path = "ZeoTopia" }
 zeo-security = { path = "security" }
 
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "multipart", "tokio"] }
