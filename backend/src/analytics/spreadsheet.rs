@@ -5,6 +5,7 @@ use crate::{
     auth::sha256_hex,
     repositories::{
         documents_repo::{self, AuthorizedRevision, DocumentSchemaBundle},
+        persistence_repo::{self, NewAnalyticsPlan, NewResultProvenance},
         runs_repo::{self, NewRunSource},
     },
     state::AppState,
@@ -292,6 +293,39 @@ pub(crate) async fn answer(
             .await
             .map_err(|_| ())?;
 
+            let formula_status = if schema.formula_cell_count > 0 {
+                "verified"
+            } else {
+                "none"
+            };
+            let warnings_json =
+                serde_json::to_string(&summary.provenance.warnings).unwrap_or_else(|_| "[]".into());
+            let prov_json =
+                serde_json::to_string(&summary.provenance).unwrap_or_else(|_| "{}".into());
+            let plan_hash = sha256_hex(summary.result_id.as_bytes());
+            let _ = persistence_repo::save_result_provenance(
+                pool,
+                NewResultProvenance {
+                    result_id: &summary.result_id,
+                    owner_id: owner,
+                    run_id: &run,
+                    document_id: &doc.document_id,
+                    revision_id: &doc.revision_id,
+                    plan_id: None,
+                    sheet_id: &ds.sheet_id,
+                    sheet_range: Some(&schema.range),
+                    plan_hash: &plan_hash,
+                    compiler_version: zeo_engine::analytics::COMPILER_VERSION,
+                    formula_status,
+                    rows_matched: summary.provenance.rows_matched,
+                    excluded_subtotals: summary.provenance.excluded_subtotals,
+                    missing_values_excluded: summary.provenance.missing_values_excluded,
+                    warnings_json: &warnings_json,
+                    provenance_json: &prov_json,
+                },
+            )
+            .await;
+
             let fin_frame = json!({
                 "type": "financial.summary",
                 "result_id": summary.result_id,
@@ -389,6 +423,68 @@ pub(crate) async fn answer(
     )
     .await
     .map_err(|_| ())?;
+
+    let formula_status = if schema.formula_cell_count > 0 {
+        "verified"
+    } else {
+        "none"
+    };
+    let plan_json = serde_json::to_string(&plan).unwrap_or_else(|_| "{}".into());
+    let warnings_json = serde_json::to_string(&result.warnings).unwrap_or_else(|_| "[]".into());
+    let plan_id = persistence_repo::save_analytics_plan(
+        pool,
+        NewAnalyticsPlan {
+            owner_id: owner,
+            conversation_id: None,
+            run_id: Some(&run),
+            document_id: &doc.document_id,
+            revision_id: &doc.revision_id,
+            dataset_id: &ds.dataset_id,
+            sheet_id: &ds.sheet_id,
+            revision_number: doc.revision_number,
+            plan_hash: &result.plan_hash,
+            compiler_version: &result.compiler_version,
+            plan_json: &plan_json,
+            assumptions_json: "[]",
+            warnings_json: &warnings_json,
+            formula_status,
+        },
+    )
+    .await
+    .ok();
+    let prov_json = json!({
+        "sheet_id": ds.sheet_id,
+        "sheet_name": ds.sheet_name,
+        "sheet_range": schema.range,
+        "plan_hash": result.plan_hash,
+        "compiler_version": result.compiler_version,
+        "rows_matched": result.rows_matched,
+        "truncated": result.truncated,
+        "warnings": result.warnings,
+    })
+    .to_string();
+    let _ = persistence_repo::save_result_provenance(
+        pool,
+        NewResultProvenance {
+            result_id: &result.result_id,
+            owner_id: owner,
+            run_id: &run,
+            document_id: &doc.document_id,
+            revision_id: &doc.revision_id,
+            plan_id: plan_id.as_deref(),
+            sheet_id: &ds.sheet_id,
+            sheet_range: Some(&schema.range),
+            plan_hash: &result.plan_hash,
+            compiler_version: &result.compiler_version,
+            formula_status,
+            rows_matched: result.rows_matched,
+            excluded_subtotals: 0,
+            missing_values_excluded: 0,
+            warnings_json: &warnings_json,
+            provenance_json: &prov_json,
+        },
+    )
+    .await;
 
     let mut frames = vec![resolved_frame];
     if let Some(fw) = formula_frame {

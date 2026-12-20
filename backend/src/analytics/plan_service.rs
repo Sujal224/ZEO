@@ -19,6 +19,7 @@ use zeo_security::{OwnerId, RequestId};
 
 use crate::clock::utc_now_iso8601;
 use crate::error::AppError;
+use crate::repositories::persistence_repo::{self, NewAnalyticsPlan};
 use crate::repositories::{RepoError, documents_repo};
 use crate::state::AppState;
 
@@ -33,7 +34,11 @@ pub struct AnalyticsPlanRequest {
     pub sheet_id: String,
     pub message: String,
     #[serde(default)]
+    pub conversation_id: Option<String>,
+    #[serde(default)]
     pub reference_date: Option<String>,
+    #[serde(default)]
+    pub previous_plan_id: Option<String>,
     #[serde(default)]
     pub previous_plan: Option<AnalyticsPlan>,
     #[serde(default)]
@@ -44,6 +49,8 @@ pub struct AnalyticsPlanRequest {
 #[derive(Debug, Serialize)]
 pub struct AnalyticsPlanResponse {
     pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<PlanningSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -86,6 +93,41 @@ pub(crate) async fn preview_plan(
         }
     };
 
+    // Reauthorize prior persisted plan on follow-up:
+    // - Cross-owner or deleted document -> 404 NotFound
+    // - Superseded revision or mismatched scope -> 409 StaleRevision
+    let effective_previous_plan: Option<AnalyticsPlan> =
+        if let Some(prev_id) = req.previous_plan_id.as_deref() {
+            let stored = persistence_repo::get_authorized_analytics_plan(db.pool(), owner, prev_id)
+                .await
+                .map_err(|err| match err {
+                    RepoError::NotFound => AppError::NotFound {
+                        request_id: request_id.clone(),
+                    },
+                    RepoError::StaleRevision => AppError::StaleRevision {
+                        request_id: request_id.clone(),
+                    },
+                    other => AppError::Internal {
+                        request_id: request_id.clone(),
+                        reason: other.to_string(),
+                    },
+                })?;
+            if stored.dataset_id != req.dataset_id
+                || stored.sheet_id != req.sheet_id
+                || stored.revision_number != req.revision
+            {
+                return Err(AppError::StaleRevision { request_id });
+            }
+            let parsed: AnalyticsPlan =
+                serde_json::from_str(&stored.plan_json).map_err(|err| AppError::Internal {
+                    request_id: request_id.clone(),
+                    reason: err.to_string(),
+                })?;
+            Some(parsed)
+        } else {
+            req.previous_plan.clone()
+        };
+
     let snapshot = documents_repo::get_authorized_dataset_snapshot(
         db.pool(),
         owner,
@@ -118,7 +160,7 @@ pub(crate) async fn preview_plan(
         req.revision,
         &schema,
         Some(&reference_date),
-        req.previous_plan.as_ref(),
+        effective_previous_plan.as_ref(),
         &limits,
     );
 
@@ -137,7 +179,7 @@ pub(crate) async fn preview_plan(
                 &req.message,
                 Some(&reference_date),
                 std::slice::from_ref(&schema),
-                req.previous_plan.as_ref(),
+                effective_previous_plan.as_ref(),
             );
             let proposed = match tokio::time::timeout(
                 MODEL_PLAN_TIMEOUT,
@@ -194,8 +236,48 @@ pub(crate) async fn preview_plan(
         }
     };
 
+    let formula_status = if compiled.requires_cache_consent {
+        "requires_cache_consent"
+    } else if schema.formula_cell_count > 0 {
+        "verified"
+    } else {
+        "none"
+    };
+    let plan_json = serde_json::to_string(&plan).map_err(|err| AppError::Internal {
+        request_id: request_id.clone(),
+        reason: err.to_string(),
+    })?;
+    let assumptions_json = serde_json::to_string(&assumptions).unwrap_or_else(|_| "[]".to_owned());
+    let warnings_json = serde_json::to_string(&warnings).unwrap_or_else(|_| "[]".to_owned());
+
+    let plan_id = persistence_repo::save_analytics_plan(
+        db.pool(),
+        NewAnalyticsPlan {
+            owner_id: owner,
+            conversation_id: req.conversation_id.as_deref(),
+            run_id: None,
+            document_id: &snapshot.document_id,
+            revision_id: &snapshot.revision_id,
+            dataset_id: &req.dataset_id,
+            sheet_id: &req.sheet_id,
+            revision_number: req.revision,
+            plan_hash: &compiled.plan_hash,
+            compiler_version: zeo_engine::analytics::COMPILER_VERSION,
+            plan_json: &plan_json,
+            assumptions_json: &assumptions_json,
+            warnings_json: &warnings_json,
+            formula_status,
+        },
+    )
+    .await
+    .map_err(|err| AppError::Internal {
+        request_id: request_id.clone(),
+        reason: err.to_string(),
+    })?;
+
     Ok(AnalyticsPlanResponse {
         status: "planned",
+        plan_id: Some(plan_id),
         source: Some(source),
         plan: Some(plan),
         plan_hash: Some(compiled.plan_hash),
@@ -208,6 +290,7 @@ pub(crate) async fn preview_plan(
 fn clarification_response(message: String, warnings: Vec<String>) -> AnalyticsPlanResponse {
     AnalyticsPlanResponse {
         status: "clarification",
+        plan_id: None,
         source: None,
         plan: None,
         plan_hash: None,

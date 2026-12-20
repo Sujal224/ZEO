@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Check, ChevronDown } from "lucide-react";
 import { useWorkspaceStore } from "@/stores/workspace-store";
@@ -9,11 +9,18 @@ import { KINETIC_EASE } from "@/lib/motion";
 import type { ModelAlias } from "@/lib/schemas";
 import { cn } from "@/lib/cn";
 
+const emptySubscribe = () => () => {};
+
 export function ModelSelector({ className }: { className?: string }) {
   const listboxId = useId();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState(false);
+  const isHydrated = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
 
   const model = useWorkspaceStore((s) => s.model);
   const setModel = useWorkspaceStore((s) => s.setModel);
@@ -21,7 +28,7 @@ export function ModelSelector({ className }: { className?: string }) {
   const sessionQuery = useSessionQuery();
   const modelsQuery = useModelsQuery(sessionQuery.isLive);
 
-  const liveModels = sessionQuery.isLive ? (modelsQuery.data?.models ?? []) : [];
+  const liveModels = isHydrated && sessionQuery.isLive ? (modelsQuery.data?.models ?? []) : [];
   const hasLiveModels = liveModels.length > 0;
   const activeOption =
     liveModels.find((m) => m.alias === model) ??
@@ -29,7 +36,8 @@ export function ModelSelector({ className }: { className?: string }) {
     liveModels[0] ??
     null;
 
-  const isLoading = sessionQuery.isLoading || (sessionQuery.isLive && modelsQuery.isLoading);
+  const isLoading =
+    isHydrated && (sessionQuery.isLoading || (sessionQuery.isLive && modelsQuery.isLoading));
   const buttonLabel = hasLiveModels
     ? activeOption?.label ?? "Auto"
     : isLoading
