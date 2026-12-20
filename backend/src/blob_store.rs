@@ -16,8 +16,8 @@ use thiserror::Error;
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
-
-use crate::auth::sha256_hex;
+use zeo_security::crypto::sha256_hex;
+use zeo_security::storage::{generate_opaque_storage_key, validate_opaque_storage_key};
 
 /// Boxed `Send` future alias keeping `BlobStore` object-safe.
 pub type BlobFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -60,24 +60,15 @@ pub struct StoredBlob {
     pub sha256_hex: String,
 }
 
-/// Generate a fresh opaque blob key (no extension, no path separators).
+/// Generate a fresh opaque blob key via `zeo-security` (no extension, no path separators).
 #[must_use]
 pub fn generate_blob_key(prefix: &str) -> String {
-    format!("{prefix}_{}", Uuid::new_v4().simple())
+    generate_opaque_storage_key(prefix)
 }
 
-/// Validate that an opaque blob key cannot escape the private storage root.
+/// Validate that an opaque blob key cannot escape the private storage root via `zeo-security`.
 pub fn validate_blob_key(key: &str) -> Result<(), BlobStoreError> {
-    if key.len() < 8 || key.len() > 128 {
-        return Err(BlobStoreError::InvalidKey);
-    }
-    if !key
-        .bytes()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
-    {
-        return Err(BlobStoreError::InvalidKey);
-    }
-    Ok(())
+    validate_opaque_storage_key(key).map_err(|_| BlobStoreError::InvalidKey)
 }
 
 /// Object-safe private blob storage contract.

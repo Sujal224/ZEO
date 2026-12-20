@@ -22,6 +22,9 @@ use zeo_engine::{
 };
 use zeo_security::RequestId;
 
+use super::finance_service::{
+    FinancialAnalysisRequest, detect_chat_financial_spec, run_financial_analysis,
+};
 use super::query_service::execute_plan;
 
 pub(crate) struct Answer {
@@ -235,6 +238,91 @@ pub(crate) async fn answer(
             "Please use a sheet with one currency and no subtotal rows.",
             vec![resolved_frame],
         ));
+    }
+
+    if let Some(fin_spec) = detect_chat_financial_spec(question, schema) {
+        let fin_req = FinancialAnalysisRequest {
+            dataset_id: ds.dataset_id.clone(),
+            sheet_id: ds.sheet_id.clone(),
+            revision: doc.revision_number,
+            assumptions: Default::default(),
+            allow_cached_formulas: false,
+            spec: fin_spec,
+        };
+        if let Ok(fin_res) =
+            run_financial_analysis(state, owner, RequestId::generate(), fin_req, cancel.clone())
+                .await
+        {
+            if cancel.is_cancelled() {
+                return Err(());
+            }
+            let reference = if mixed { "S100" } else { "S1" };
+            let summary = fin_res.summary;
+            let report = json!({
+                "financial_summary": summary,
+                "cash_flow": fin_res.cash_flow,
+                "sensitivity": fin_res.sensitivity,
+            });
+            let run = req.scope.run_id.to_string();
+            let citation = json!({
+                "type": "citation",
+                "ref": reference,
+                "source_id": doc.document_id,
+                "revision": doc.revision_number,
+                "label": doc.display_name,
+                "locator": summary.provenance.source_locator,
+                "excerpt": summary.explanation,
+                "result_id": summary.result_id,
+            });
+            runs_repo::record_run_source(
+                pool,
+                NewRunSource {
+                    owner_id: owner,
+                    run_id: &run,
+                    source_ref: reference,
+                    document_id: &doc.document_id,
+                    revision_id: &doc.revision_id,
+                    chunk_id: None,
+                    qdrant_point_id: None,
+                    result: Some((&summary.result_id, &report)),
+                    locator_json: &citation.to_string(),
+                    evidence_hash: &sha256_hex(summary.explanation.as_bytes()),
+                },
+            )
+            .await
+            .map_err(|_| ())?;
+
+            let fin_frame = json!({
+                "type": "financial.summary",
+                "result_id": summary.result_id,
+                "document_id": doc.document_id,
+                "revision": doc.revision_number,
+                "sheet_id": ds.sheet_id,
+                "title": summary.title,
+                "metrics": summary.metrics,
+                "explanation": summary.explanation,
+                "identities_verified": summary.provenance.identities_verified,
+                "warnings": summary.provenance.warnings,
+            });
+
+            let mut frames = vec![resolved_frame];
+            if let Some(fw) = formula_frame {
+                frames.push(fw);
+            }
+            frames.push(citation);
+            frames.push(fin_frame);
+
+            return Ok(Answer {
+                frames,
+                text: format!("{} [{reference}]", summary.explanation),
+                outcome: if summary.missing_assumptions.is_empty() {
+                    OutcomeKind::Answer
+                } else {
+                    OutcomeKind::Partial
+                },
+                reference: Some(reference.into()),
+            });
+        }
     }
 
     let Some(plan) = plan_question(question, &ds.dataset_id, doc.revision_number, schema) else {

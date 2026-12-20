@@ -444,6 +444,37 @@ paths:
         "503":
           $ref: "#/components/responses/Unavailable"
 
+  /api/v1/analytics/finance:
+    post:
+      summary: Execute an independently verified financial calculation over an authorized snapshot
+      description: >
+        Runs profitability, growth, budget variance, cash-flow, ratio, investment (NPV, IRR,
+        XNPV, XIRR, payback), and bounded 1D/2D sensitivity calculations over read-only
+        authorized dataset snapshots. Enforces checked minor-unit arithmetic, currency
+        compatibility rules, safe JS integer serialization, and independent accounting
+        identity verification.
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FinancialAnalysisRequest"
+      responses:
+        "200":
+          description: Verified FinancialSummary with CalculationProvenance and optional cash_flow or sensitivity table
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/CsrfFailed"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
   /api/v1/chat:
     post:
       description: >
@@ -456,7 +487,8 @@ paths:
         Unknown filters and ambiguous columns produce a clarification.
         Streams workbook.resolved (and formula.warning when formula discrepancies,
         blocked formulas, or cache-consent requirements exist) before spreadsheet
-        citation, table and optional chart, which share one result_id.
+        citation, financial.summary (for verified financial queries), table and
+        optional chart, which share one result_id.
         Table includes columns (key, label, type, optional currency and minorUnitDigits),
         rows, truncated, rowsMatched, provenance and optional amountsCounted and
         totalMinorUnits. Integers outside the safe JavaScript range are decimal strings.
@@ -807,6 +839,25 @@ components:
           type: boolean
           default: false
         operation:
+          type: object
+
+    FinancialAnalysisRequest:
+      type: object
+      required: [dataset_id, sheet_id, revision, spec]
+      properties:
+        dataset_id:
+          type: string
+        sheet_id:
+          type: string
+        revision:
+          type: integer
+          minimum: 1
+        allow_cached_formulas:
+          type: boolean
+          default: false
+        assumptions:
+          type: object
+        spec:
           type: object
           required: [kind]
           properties:
