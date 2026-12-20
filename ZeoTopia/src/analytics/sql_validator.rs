@@ -204,6 +204,7 @@ pub fn is_allowed_function(raw_name: &str) -> bool {
             | "ifnull"
             | "iif"
             | "length"
+            | "like"
             | "lower"
             | "ltrim"
             | "max"

@@ -13,8 +13,8 @@ pub use cross_sheet::{CompiledWorkbookQuery, compile_workbook_plan};
 use crate::analytics::sql_validator::{AuthorizedSchema, SqlValidationLimits, validate_sql};
 use crate::analytics::{
     AnalyticsError, AnalyticsLimits, AnalyticsPlan, COMPILER_VERSION, ColumnType,
-    DatasetColumnSchema, DatasetSheetSchema, DimensionTransform, FilterOp, FilterValue, MeasureOp,
-    ResultColumn, SortDirection,
+    DatasetColumnSchema, DatasetSheetSchema, DimensionTransform, FilterExpression, FilterOp,
+    FilterValue, HavingPredicate, MeasureOp, ResultColumn, SortDirection, TextMatchMode,
 };
 use crate::util::sha256_hex;
 
@@ -297,7 +297,13 @@ pub fn compile_plan(
 
     let mut where_clauses = Vec::new();
     let mut params = Vec::new();
+    let mut predicate_count = 0usize;
+    let mut measure_aliases: BTreeSet<String> = BTreeSet::new();
+    for measure in &plan.measures {
+        measure_aliases.insert(measure.alias.clone());
+    }
     for filter in &plan.filters {
+        predicate_count = predicate_count.saturating_add(1);
         let col = lookup_col(&col_map, &filter.column)?;
         if col.has_formulas {
             referenced_formula_col = true;
@@ -330,6 +336,34 @@ pub fn compile_plan(
         }
     }
 
+    if let Some(expr) = &plan.filter_expr {
+        let sql_expr = compile_filter_expr(
+            expr,
+            &col_map,
+            limits,
+            1,
+            &mut predicate_count,
+            &mut referenced_formula_col,
+            &mut params,
+        )?;
+        where_clauses.push(sql_expr);
+    }
+    if predicate_count > limits.max_filter_predicates {
+        return Err(AnalyticsError::LimitExceeded {
+            reason: format!(
+                "filter predicate count exceeds {}",
+                limits.max_filter_predicates
+            ),
+        });
+    }
+
+    let mut having_clauses = Vec::new();
+    for h in &plan.having {
+        let (clause, param) = compile_having_predicate(h, &measure_aliases)?;
+        having_clauses.push(clause);
+        params.push(param);
+    }
+
     // Agent.md §10: refuse calculations touching formula cells unless explicitly acknowledged.
     if referenced_formula_col && !plan.allow_cached_formulas {
         return Err(AnalyticsError::UnsupportedFormula {
@@ -350,6 +384,10 @@ pub fn compile_plan(
     if !group_positions.is_empty() {
         sql.push_str(" GROUP BY ");
         sql.push_str(&group_positions.join(", "));
+    }
+    if !having_clauses.is_empty() {
+        sql.push_str(" HAVING ");
+        sql.push_str(&having_clauses.join(" AND "));
     }
 
     if !plan.order.is_empty() {
@@ -479,4 +517,214 @@ pub(crate) const fn sqlite_result_type(col_type: ColumnType) -> &'static str {
         ColumnType::Date => "date",
         ColumnType::String | ColumnType::Boolean => "text",
     }
+}
+
+fn compile_filter_expr(
+    expr: &FilterExpression,
+    col_map: &BTreeMap<&str, &DatasetColumnSchema>,
+    limits: &AnalyticsLimits,
+    depth: usize,
+    predicate_count: &mut usize,
+    referenced_formula_col: &mut bool,
+    params: &mut Vec<BoundParam>,
+) -> Result<String, AnalyticsError> {
+    if depth > limits.max_filter_depth {
+        return Err(AnalyticsError::LimitExceeded {
+            reason: format!("filter nesting depth exceeds {}", limits.max_filter_depth),
+        });
+    }
+    match expr {
+        FilterExpression::Predicate(filter) => {
+            *predicate_count = predicate_count.saturating_add(1);
+            let col = lookup_col(col_map, &filter.column)?;
+            if col.has_formulas {
+                *referenced_formula_col = true;
+            }
+            match filter.op {
+                FilterOp::IsNull => Ok(format!("{} IS NULL", col.id)),
+                FilterOp::IsNotNull => Ok(format!("{} IS NOT NULL", col.id)),
+                op => {
+                    let Some(val) = &filter.value else {
+                        return Err(AnalyticsError::InvalidPlan {
+                            reason: "filter operator requires a literal value".to_owned(),
+                        });
+                    };
+                    let sql_op = match op {
+                        FilterOp::Eq => "=",
+                        FilterOp::Ne => "!=",
+                        FilterOp::Gt => ">",
+                        FilterOp::Gte => ">=",
+                        FilterOp::Lt => "<",
+                        FilterOp::Lte => "<=",
+                        FilterOp::IsNull | FilterOp::IsNotNull => "=",
+                    };
+                    params.push(coerce_filter_param(val, col.col_type)?);
+                    Ok(format!("{} {sql_op} ?", col.id))
+                }
+            }
+        }
+        FilterExpression::And { items } | FilterExpression::Or { items } => {
+            if items.is_empty() {
+                return Err(AnalyticsError::InvalidPlan {
+                    reason: "boolean filter group must not be empty".to_owned(),
+                });
+            }
+            let sep = if matches!(expr, FilterExpression::And { .. }) {
+                " AND "
+            } else {
+                " OR "
+            };
+            let mut parts = Vec::with_capacity(items.len());
+            for item in items {
+                parts.push(compile_filter_expr(
+                    item,
+                    col_map,
+                    limits,
+                    depth + 1,
+                    predicate_count,
+                    referenced_formula_col,
+                    params,
+                )?);
+            }
+            Ok(format!("({})", parts.join(sep)))
+        }
+        FilterExpression::Not { item } => {
+            let inner = compile_filter_expr(
+                item,
+                col_map,
+                limits,
+                depth + 1,
+                predicate_count,
+                referenced_formula_col,
+                params,
+            )?;
+            Ok(format!("(NOT ({inner}))"))
+        }
+        FilterExpression::Between {
+            column,
+            low,
+            high,
+            negated,
+        } => {
+            *predicate_count = predicate_count.saturating_add(1);
+            let col = lookup_col(col_map, column)?;
+            if col.has_formulas {
+                *referenced_formula_col = true;
+            }
+            params.push(coerce_filter_param(low, col.col_type)?);
+            params.push(coerce_filter_param(high, col.col_type)?);
+            let kw = if *negated { "NOT BETWEEN" } else { "BETWEEN" };
+            Ok(format!("{} {kw} ? AND ?", col.id))
+        }
+        FilterExpression::In {
+            column,
+            values,
+            negated,
+        } => {
+            *predicate_count = predicate_count.saturating_add(1);
+            let col = lookup_col(col_map, column)?;
+            if col.has_formulas {
+                *referenced_formula_col = true;
+            }
+            if values.is_empty() || values.len() > 128 {
+                return Err(AnalyticsError::InvalidPlan {
+                    reason: "IN list size must be between 1 and 128".to_owned(),
+                });
+            }
+            let mut placeholders = Vec::with_capacity(values.len());
+            for v in values {
+                params.push(coerce_filter_param(v, col.col_type)?);
+                placeholders.push("?");
+            }
+            let kw = if *negated { "NOT IN" } else { "IN" };
+            Ok(format!("{} {kw} ({})", col.id, placeholders.join(", ")))
+        }
+        FilterExpression::TextMatch {
+            column,
+            mode,
+            pattern,
+            negated,
+        } => {
+            *predicate_count = predicate_count.saturating_add(1);
+            let col = lookup_col(col_map, column)?;
+            if col.has_formulas {
+                *referenced_formula_col = true;
+            }
+            if col.col_type != ColumnType::String {
+                return Err(AnalyticsError::InvalidPlan {
+                    reason: "text matching requires a string column".to_owned(),
+                });
+            }
+            if pattern.is_empty() || pattern.chars().count() > 128 {
+                return Err(AnalyticsError::InvalidPlan {
+                    reason: "text match pattern length must be 1..=128".to_owned(),
+                });
+            }
+            let lower = pattern.to_lowercase();
+            let bound = match mode {
+                TextMatchMode::Contains => {
+                    if lower.contains('%') || lower.contains('_') {
+                        return Err(AnalyticsError::InvalidPlan {
+                            reason: "wildcards are not allowed in literal CONTAINS".to_owned(),
+                        });
+                    }
+                    format!("%{lower}%")
+                }
+                TextMatchMode::StartsWith => {
+                    if lower.contains('%') || lower.contains('_') {
+                        return Err(AnalyticsError::InvalidPlan {
+                            reason: "wildcards are not allowed in literal STARTS WITH".to_owned(),
+                        });
+                    }
+                    format!("{lower}%")
+                }
+                TextMatchMode::EndsWith => {
+                    if lower.contains('%') || lower.contains('_') {
+                        return Err(AnalyticsError::InvalidPlan {
+                            reason: "wildcards are not allowed in literal ENDS WITH".to_owned(),
+                        });
+                    }
+                    format!("%{lower}")
+                }
+                TextMatchMode::Like => lower,
+            };
+            params.push(BoundParam::Text(bound));
+            let kw = if *negated { "NOT LIKE" } else { "LIKE" };
+            Ok(format!("LOWER({}) {kw} ?", col.id))
+        }
+    }
+}
+
+fn compile_having_predicate(
+    h: &HavingPredicate,
+    measure_aliases: &BTreeSet<String>,
+) -> Result<(String, BoundParam), AnalyticsError> {
+    if !measure_aliases.contains(&h.field) {
+        return Err(AnalyticsError::InvalidPlan {
+            reason: format!("HAVING field '{}' is not a projected measure", h.field),
+        });
+    }
+    let sql_op = match h.op {
+        FilterOp::Eq => "=",
+        FilterOp::Ne => "!=",
+        FilterOp::Gt => ">",
+        FilterOp::Gte => ">=",
+        FilterOp::Lt => "<",
+        FilterOp::Lte => "<=",
+        FilterOp::IsNull | FilterOp::IsNotNull => {
+            return Err(AnalyticsError::InvalidPlan {
+                reason: "HAVING requires a numeric comparison operator".to_owned(),
+            });
+        }
+    };
+    let param = match &h.value {
+        FilterValue::Integer(i) => BoundParam::Integer(*i),
+        FilterValue::Decimal(f) if f.is_finite() => BoundParam::Decimal(*f),
+        _ => {
+            return Err(AnalyticsError::InvalidPlan {
+                reason: "HAVING value must be a finite numeric literal".to_owned(),
+            });
+        }
+    };
+    Ok((format!("{} {sql_op} ?", h.field), param))
 }
