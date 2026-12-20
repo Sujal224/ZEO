@@ -201,6 +201,8 @@ fn sales_2026_quarter_plan(dataset_id: &str) -> AnalyticsPlan {
             field: "quarter".to_owned(),
             direction: SortDirection::Asc,
         }],
+        filter_expr: None,
+        having: vec![],
         limit: 20,
         allow_cached_formulas: false,
     }

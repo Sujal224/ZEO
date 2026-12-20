@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
+use zeo_engine::analytics::planner::{SchemaOnlyPlannerPort, UnconfiguredSchemaPlanner};
 use zeo_engine::{Embedder, EnginePort, UnconfiguredEmbedder};
 
 use crate::blob_store::{BlobStatus, BlobStore, UnconfiguredBlobStore};
@@ -30,6 +31,7 @@ pub struct AppState {
     pub knowledge: Arc<dyn KnowledgeStore>,
     pub blobs: Arc<dyn BlobStore>,
     pub embedder: Arc<dyn Embedder>,
+    pub schema_planner: Arc<dyn SchemaOnlyPlannerPort>,
     pub db: Option<Database>,
     pub database: DatabaseStatus,
     pub active_runs: ActiveRuns,
@@ -55,6 +57,7 @@ impl AppState {
             knowledge: Arc::new(UnconfiguredKnowledgeStore),
             blobs: Arc::new(UnconfiguredBlobStore),
             embedder: Arc::new(UnconfiguredEmbedder::default()),
+            schema_planner: Arc::new(UnconfiguredSchemaPlanner),
             db: None,
             database,
             active_runs: ActiveRuns::default(),
@@ -82,6 +85,13 @@ impl AppState {
     #[must_use]
     pub fn with_embedder(mut self, embedder: Arc<dyn Embedder>) -> Self {
         self.embedder = embedder;
+        self
+    }
+
+    /// Attach an optional schema-only analytics planner adapter (receives schema only, never rows).
+    #[must_use]
+    pub fn with_schema_planner(mut self, planner: Arc<dyn SchemaOnlyPlannerPort>) -> Self {
+        self.schema_planner = planner;
         self
     }
 

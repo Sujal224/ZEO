@@ -8,7 +8,9 @@ use serde_json::Value;
 use zeo_engine::analytics::{AnalyticsPlan, WorkbookAnalysisPlan};
 use zeo_security::RequestId;
 
-use crate::analytics::{execute_plan, execute_workbook_plan};
+use crate::analytics::{
+    AnalyticsPlanRequest, AnalyticsPlanResponse, execute_plan, execute_workbook_plan, preview_plan,
+};
 use crate::auth::{authenticate_session, verify_csrf_and_origin};
 use crate::error::AppError;
 use crate::state::AppState;
@@ -56,4 +58,19 @@ pub async fn run_analytics_query(
     };
 
     Ok(Json(value))
+}
+
+/// `POST /api/v1/analytics/plan` — resolves compound filters, relative periods, ranking,
+/// follow-ups, and optional schema-only model planning without executing SQL or returning rows.
+pub async fn plan_analytics_query(
+    State(state): State<AppState>,
+    Extension(request_id): Extension<RequestId>,
+    headers: HeaderMap,
+    Json(request): Json<AnalyticsPlanRequest>,
+) -> Result<Json<AnalyticsPlanResponse>, AppError> {
+    let session = authenticate_session(state.db.as_ref(), &headers, &request_id).await?;
+    verify_csrf_and_origin(&state.config, &session, &headers, &request_id)?;
+    preview_plan(&state, session.owner_id, request_id, request)
+        .await
+        .map(Json)
 }

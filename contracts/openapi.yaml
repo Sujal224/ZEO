@@ -342,6 +342,52 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /api/v1/analytics/plan:
+    post:
+      summary: Resolve and validate a single-sheet analytics plan preview (local compound filters, relative periods, ranking, HAVING, follow-ups, and optional schema-only model fallback) without executing SQL
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dataset_id, revision, sheet_id, message]
+              properties:
+                dataset_id:
+                  type: string
+                revision:
+                  type: integer
+                  minimum: 1
+                sheet_id:
+                  type: string
+                message:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+                reference_date:
+                  type: string
+                  pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+                previous_plan:
+                  $ref: "#/components/schemas/SingleSheetAnalyticsPlan"
+                use_model_fallback:
+                  type: boolean
+                  default: false
+      responses:
+        "200":
+          description: Validated plan preview (status=planned with plan and plan_hash) or safe clarification (status=clarification)
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/CsrfFailed"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "504":
+          description: Optional schema-only planner timed out
+
   /api/v1/analytics/query:
     post:
       summary: Validate and execute a single-sheet AnalyticsPlan or cross-sheet WorkbookAnalysisPlan read-only against a sealed snapshot
