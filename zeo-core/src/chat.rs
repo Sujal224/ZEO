@@ -8,6 +8,7 @@
 //! - Fabricated or unauthorized citation markers fail the stream closed before DB commit.
 //! - Paid provider calls are never automatically retried after ambiguous failure or output emission.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -23,8 +24,16 @@ use crate::embeddings::{Embedder, validate_embedding_query};
 use crate::error::EngineError;
 use crate::port::{EngineFuture, EngineHealth, EnginePort};
 use crate::rag::{
-    EvidenceRetriever, GroundedContext, NO_EVIDENCE_ABSTENTION_TEXT, RagConfig, RetrievalError,
-    RetrievalScope, assemble_grounded_context, build_grounded_messages, estimate_tokens,
+    AssemblyOptions, EvidenceRetriever, GroundedContext, IndexedEvidence,
+    NO_EVIDENCE_ABSTENTION_TEXT, RagConfig, RetrievalError, RetrievalScope,
+    assemble_grounded_context_indexed, build_grounded_messages, estimate_tokens,
+    interleave_by_source_scored, is_authorized_evidence,
+};
+use crate::retrieval::{
+    RetrievalStrategy, bm25_search, chunk_identity, compare_optional_ordinal,
+    compute_missing_neighbors, count_unique_chunks, order_neighbors_by_seed_priority,
+    plan_retrieval, reciprocal_rank_fusion, select_coverage_and_hybrid, select_seed_hits,
+    stratified_sample_chunks,
 };
 use crate::types::{
     EVENT_SCHEMA_VERSION, EngineEventPayload, EngineMode, EngineRequest, EngineStreamEvent,
@@ -183,6 +192,263 @@ impl RagEngine {
         };
         tx.send(event).await.map_err(|_| EngineError::Cancelled)
     }
+
+    fn map_retrieval_err(err: RetrievalError) -> EngineError {
+        match err {
+            RetrievalError::UnauthorizedOrMissing => EngineError::PolicyDenied,
+            RetrievalError::SourceNotReady => EngineError::InvalidInput {
+                message: "requested source revision is not ready".to_owned(),
+            },
+            RetrievalError::InvalidScope { reason } => {
+                EngineError::InvalidInput { message: reason }
+            }
+            RetrievalError::Unavailable { reason } => EngineError::Unavailable { reason },
+        }
+    }
+
+    async fn retrieve_adaptive_context(
+        &self,
+        scope: &RetrievalScope,
+        question: &str,
+        query_vec: Vec<f32>,
+        cancel: &CancellationToken,
+    ) -> Result<
+        (
+            GroundedContext,
+            Option<(usize, bool)>,
+            Vec<(String, String)>,
+        ),
+        EngineError,
+    > {
+        let plan = plan_retrieval(question, &scope.pinned_sources, &self.config);
+        let allowed_revisions: BTreeMap<&str, u32> = scope
+            .pinned_sources
+            .iter()
+            .map(|s| (s.source_id.as_str(), s.revision))
+            .collect();
+        let mut warnings: Vec<(String, String)> = Vec::new();
+
+        // 1. Dense vector retrieval (per-source fan-out when comparing 2..=12 sources so one
+        // large document cannot crowd out smaller pinned documents). All dense hits are merged
+        // into ONE cosine-ranked list before RRF so cross-source similarity ordering is preserved.
+        let mut rank_lists: Vec<(f32, Vec<IndexedEvidence>)> = Vec::new();
+        let mut dense_hits: Vec<IndexedEvidence> = Vec::new();
+
+        if plan.per_source_dense {
+            let source_count = u32::try_from(scope.pinned_sources.len())
+                .unwrap_or(1)
+                .max(1);
+            let per_source_limit = plan.dense_limit.div_ceil(source_count).clamp(5, 100);
+            for src in &scope.pinned_sources {
+                let single_scope = RetrievalScope {
+                    owner_id: scope.owner_id,
+                    pinned_sources: vec![src.clone()],
+                    profile_id: scope.profile_id.clone(),
+                };
+                let raw = tokio::select! {
+                    _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+                    res = self.retriever.retrieve_indexed(&single_scope, query_vec.clone(), per_source_limit) => {
+                        res.map_err(Self::map_retrieval_err)?
+                    }
+                };
+                dense_hits.extend(
+                    raw.into_iter()
+                        .filter(|item| {
+                            is_authorized_evidence(&item.evidence, scope, &allowed_revisions)
+                        })
+                        .filter(|item| {
+                            self.config
+                                .min_relevance_score
+                                .is_none_or(|floor| item.evidence.score >= floor)
+                        }),
+                );
+            }
+        } else {
+            let raw = tokio::select! {
+                _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+                res = self.retriever.retrieve_indexed(scope, query_vec, plan.dense_limit) => {
+                    res.map_err(Self::map_retrieval_err)?
+                }
+            };
+            dense_hits.extend(
+                raw.into_iter()
+                    .filter(|item| {
+                        is_authorized_evidence(&item.evidence, scope, &allowed_revisions)
+                    })
+                    .filter(|item| {
+                        self.config
+                            .min_relevance_score
+                            .is_none_or(|floor| item.evidence.score >= floor)
+                    }),
+            );
+        }
+
+        dense_hits.sort_by(|a, b| {
+            b.evidence
+                .score
+                .total_cmp(&a.evidence.score)
+                .then_with(|| a.evidence.source_id.cmp(&b.evidence.source_id))
+                .then_with(|| compare_optional_ordinal(a.ordinal, b.ordinal))
+                .then_with(|| a.evidence.chunk_id.cmp(&b.evidence.chunk_id))
+        });
+        let mut seen_dense = BTreeSet::new();
+        dense_hits.retain(|item| seen_dense.insert(chunk_identity(&item.evidence)));
+        let dense_hit_count = dense_hits.len();
+        if !dense_hits.is_empty() {
+            rank_lists.push((plan.dense_weight, dense_hits));
+        }
+
+        // 2. Bounded scoped corpus scan for full-document stratified coverage & BM25 hybrid search.
+        let need_corpus = self.config.max_lexical_scan_chunks > 0
+            && (plan.strategy == RetrievalStrategy::BroadCoverage || self.config.hybrid_enabled);
+        let mut corpus_chunks: Vec<IndexedEvidence> = Vec::new();
+        let mut corpus_truncated = false;
+        if need_corpus {
+            let corpus_res = tokio::select! {
+                _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+                res = self.retriever.retrieve_coverage_with_meta(scope, self.config.max_lexical_scan_chunks) => res,
+            };
+            match corpus_res {
+                Ok(batch) => {
+                    corpus_truncated = batch.truncated;
+                    corpus_chunks = batch
+                        .chunks
+                        .into_iter()
+                        .filter(|item| {
+                            is_authorized_evidence(&item.evidence, scope, &allowed_revisions)
+                        })
+                        .collect();
+                }
+                Err(RetrievalError::Unavailable { reason }) => {
+                    if plan.strategy == RetrievalStrategy::BroadCoverage && dense_hit_count == 0 {
+                        return Err(EngineError::Unavailable { reason });
+                    }
+                    warnings.push((
+                        "HYBRID_DEGRADED".to_owned(),
+                        "Lexical/coverage scan was unavailable; fell back to vector search."
+                            .to_owned(),
+                    ));
+                    if plan.strategy == RetrievalStrategy::BroadCoverage {
+                        warnings.push((
+                            "COVERAGE_PARTIAL".to_owned(),
+                            "Full-document coverage scan was unavailable; summary used top vector matches only and may omit sections."
+                                .to_owned(),
+                        ));
+                    }
+                }
+                Err(other) => return Err(Self::map_retrieval_err(other)),
+            }
+        }
+
+        // 3. Lexical BM25 search over authorized corpus chunks (positive matches only).
+        if self.config.hybrid_enabled && !corpus_chunks.is_empty() {
+            let lex_limit = usize::try_from(plan.dense_limit)
+                .unwrap_or(40)
+                .max(plan.target_passages);
+            let lexical_hits = bm25_search(question, &corpus_chunks, lex_limit);
+            if !lexical_hits.is_empty() {
+                rank_lists.push((plan.lexical_weight, lexical_hits));
+            }
+        }
+
+        // 4. Fuse dense + lexical rank lists via rank-only Reciprocal Rank Fusion.
+        let hybrid_ranked = match rank_lists.len() {
+            0 => Vec::new(),
+            1 => rank_lists.pop().map(|(_, list)| list).unwrap_or_default(),
+            _ => reciprocal_rank_fusion(&rank_lists, self.config.rrf_k),
+        };
+
+        // 5. Coverage-first combination for broad summaries/overviews.
+        let (primary, preserve_primary_order, coverage_meta) =
+            if plan.strategy == RetrievalStrategy::BroadCoverage && !corpus_chunks.is_empty() {
+                let total_unique = count_unique_chunks(&corpus_chunks);
+                let primary_strat = stratified_sample_chunks(&corpus_chunks, plan.coverage_slots);
+                let backfill_strat = stratified_sample_chunks(&corpus_chunks, plan.target_passages);
+                let balanced_hybrid = interleave_by_source_scored(hybrid_ranked);
+                let combined = select_coverage_and_hybrid(
+                    primary_strat,
+                    backfill_strat,
+                    balanced_hybrid,
+                    plan.target_passages,
+                );
+                (combined, true, Some((total_unique, corpus_truncated)))
+            } else {
+                (hybrid_ranked, false, None)
+            };
+
+        // 6. Adjacent neighbor-chunk expansion around top seeds ordered by (distance, seed rank).
+        let mut neighbors: Vec<IndexedEvidence> = Vec::new();
+        if plan.neighbor_window > 0 && plan.max_neighbor_seeds > 0 && !primary.is_empty() {
+            let seeds = select_seed_hits(&primary, plan.max_neighbor_seeds);
+
+            let mut known_ordinals: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+            let mut primary_keys: BTreeSet<(String, String, String)> = BTreeSet::new();
+            for item in &primary {
+                primary_keys.insert(chunk_identity(&item.evidence));
+                if let Some(ord) = item.ordinal {
+                    known_ordinals
+                        .entry(item.evidence.revision_id.clone())
+                        .or_default()
+                        .insert(ord);
+                }
+            }
+            for item in &corpus_chunks {
+                if let Some(ord) = item.ordinal {
+                    known_ordinals
+                        .entry(item.evidence.revision_id.clone())
+                        .or_default()
+                        .insert(ord);
+                }
+            }
+
+            let mut remote_neighbors: Vec<IndexedEvidence> = Vec::new();
+            let missing = compute_missing_neighbors(&seeds, &known_ordinals, plan.neighbor_window);
+            for (rev_id, ordinals) in missing {
+                let res = tokio::select! {
+                    _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+                    r = self.retriever.retrieve_neighbors(scope, &rev_id, &ordinals) => r,
+                };
+                match res {
+                    Ok(fetched) => {
+                        for item in fetched {
+                            if is_authorized_evidence(&item.evidence, scope, &allowed_revisions) {
+                                remote_neighbors.push(item);
+                            }
+                        }
+                    }
+                    Err(RetrievalError::Unavailable { .. }) => {
+                        // Optional neighbor enrichment degrades cleanly without failing the answer.
+                        continue;
+                    }
+                    Err(other) => return Err(Self::map_retrieval_err(other)),
+                }
+            }
+
+            neighbors = order_neighbors_by_seed_priority(
+                &seeds,
+                &corpus_chunks,
+                &remote_neighbors,
+                &primary_keys,
+                plan.neighbor_window,
+            );
+        }
+
+        let context = assemble_grounded_context_indexed(
+            scope,
+            primary,
+            neighbors,
+            &self.config,
+            AssemblyOptions {
+                target_passages: plan.target_passages,
+                max_neighbor_seeds: plan.max_neighbor_seeds,
+                preserve_primary_order,
+                order_by_ordinal: plan.order_by_ordinal,
+            },
+            question,
+        );
+
+        Ok((context, coverage_meta, warnings))
+    }
 }
 
 impl EnginePort for RagEngine {
@@ -276,21 +542,20 @@ impl EnginePort for RagEngine {
                     profile_id: self.embedder.profile_id().to_owned(),
                 };
 
-                let hits = tokio::select! {
-                    _ = cancel.cancelled() => return Err(EngineError::Cancelled),
-                    res = self.retriever.retrieve(&scope, query_vec, self.config.max_candidates) => res.map_err(|e| match e {
-                        RetrievalError::UnauthorizedOrMissing => EngineError::PolicyDenied,
-                        RetrievalError::SourceNotReady => EngineError::InvalidInput {
-                            message: "requested source revision is not ready".to_owned(),
-                        },
-                        RetrievalError::InvalidScope { reason } => EngineError::InvalidInput { message: reason },
-                        RetrievalError::Unavailable { reason } => EngineError::Unavailable { reason },
-                    })?,
-                };
-
+                let (context, coverage_meta, retrieval_warnings) = self
+                    .retrieve_adaptive_context(&scope, &request.message, query_vec, &cancel)
+                    .await?;
                 let retrieval_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-                let context =
-                    assemble_grounded_context(&scope, hits, &self.config, &request.message);
+
+                for (code, message) in retrieval_warnings {
+                    Self::emit(
+                        &tx,
+                        &mut seq,
+                        run_id,
+                        EngineEventPayload::Warning { code, message },
+                    )
+                    .await?;
+                }
 
                 match context {
                     GroundedContext::NoEvidence { reason } => {
@@ -342,6 +607,28 @@ impl EnginePort for RagEngine {
                         truncated_for_budget,
                         ..
                     } => {
+                        if let Some((total_unique, hit_scan_cap)) = coverage_meta
+                            && (sources.len() < total_unique || hit_scan_cap)
+                        {
+                            let total_label = if hit_scan_cap {
+                                format!("at least {total_unique}")
+                            } else {
+                                total_unique.to_string()
+                            };
+                            Self::emit(
+                                &tx,
+                                &mut seq,
+                                run_id,
+                                EngineEventPayload::Warning {
+                                    code: "COVERAGE_PARTIAL".to_owned(),
+                                    message: format!(
+                                        "Sampled {} of {total_label} passages across the selected source(s) to fit the evidence budget; ask about a specific section or page range for deeper detail.",
+                                        sources.len()
+                                    ),
+                                },
+                            )
+                            .await?;
+                        }
                         if truncated_for_budget {
                             Self::emit(
                                 &tx,
