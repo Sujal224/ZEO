@@ -16,13 +16,13 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::analytics::compiler::{BoundParam, CompiledQuery};
+use crate::analytics::compiler::{BoundParam, CompiledQuery, CompiledWorkbookQuery};
 use crate::analytics::sql_validator::{
     AuthorizedSchema, SqlValidationLimits, is_allowed_function, validate_sql,
 };
 use crate::analytics::{
     AnalyticsError, AnalyticsLimits, AnalyticsPlan, AnalyticsResult, COMPILER_VERSION,
-    JS_MAX_SAFE_INTEGER,
+    JS_MAX_SAFE_INTEGER, WORKBOOK_COMPILER_VERSION, WorkbookAnalysisPlan, WorkbookAnalysisResult,
 };
 
 struct TempSnapshotFile {
@@ -132,6 +132,70 @@ pub async fn execute_compiled_query_with_cancel(
         rows_matched,
         truncated: raw.truncated,
         warnings,
+    })
+}
+
+/// Execute a compiled cross-sheet workbook query strictly read-only against a sealed
+/// `workbook-sqlite-v1` snapshot with cooperative cancellation and native authorizer bounds.
+pub async fn execute_workbook_query_with_cancel(
+    snapshot_bytes: &[u8],
+    plan: &WorkbookAnalysisPlan,
+    compiled: &CompiledWorkbookQuery,
+    limits: &AnalyticsLimits,
+    cancel: CancellationToken,
+) -> Result<WorkbookAnalysisResult, AnalyticsError> {
+    let raw = execute_validated_sql(
+        snapshot_bytes,
+        &compiled.sql,
+        &compiled.params,
+        &compiled.authorized_schema,
+        compiled.limit,
+        limits,
+        &SqlValidationLimits::default(),
+        cancel,
+    )
+    .await?;
+
+    let mut rows = Vec::with_capacity(raw.rows.len());
+    let mut rows_matched: u64 = 0;
+    let has_rows_matched_col = compiled
+        .output_columns
+        .iter()
+        .any(|c| c.key == "rows_matched");
+
+    for row_vals in raw.rows {
+        let mut obj = Map::new();
+        for (col_idx, col) in compiled.output_columns.iter().enumerate() {
+            let cell = row_vals.get(col_idx).cloned().unwrap_or(Value::Null);
+            if col.key == "rows_matched"
+                && let Some(n) = cell.as_i64()
+            {
+                rows_matched = rows_matched.saturating_add(u64::try_from(n.max(0)).unwrap_or(0));
+            }
+            obj.insert(col.key.clone(), cell);
+        }
+        rows.push(obj);
+    }
+
+    if !has_rows_matched_col {
+        rows_matched = u64::try_from(rows.len()).unwrap_or(0);
+    }
+
+    let result_id = format!("res_{}", Uuid::new_v4().simple());
+    Ok(WorkbookAnalysisResult {
+        result_id,
+        workbook_id: plan.workbook_id.clone(),
+        revision: plan.revision,
+        operation: compiled.operation.clone(),
+        sheet_ids: compiled.sheet_ids.clone(),
+        plan_hash: compiled.plan_hash.clone(),
+        compiler_version: WORKBOOK_COMPILER_VERSION.to_owned(),
+        columns: compiled.output_columns.clone(),
+        rows,
+        rows_matched,
+        truncated: raw.truncated,
+        warnings: compiled.warnings.clone(),
+        provenance: compiled.provenance.clone(),
     })
 }
 

@@ -13,12 +13,19 @@ pub mod planner;
 pub mod sql_validator;
 pub mod workbook;
 
+mod cross_sheet_types;
 mod error;
 mod finance;
 mod limits;
 pub mod result;
 mod types;
 
+pub use cross_sheet_types::{
+    CompareSheetBranch, CompareTotalsSpec, CrossSheetOperation, JoinClause, JoinDimensionSpec,
+    JoinFilterSpec, JoinKeyPair, JoinKeyProfile, JoinMeasureSpec, JoinSpec, JoinType,
+    RelationshipCardinality, SheetRelationship, UnionColumnMapping, UnionSourceSpec, UnionSpec,
+    WORKBOOK_COMPILER_VERSION, WORKBOOK_PLAN_VERSION, WorkbookAnalysisPlan, WorkbookAnalysisResult,
+};
 pub use error::AnalyticsError;
 pub use limits::AnalyticsLimits;
 pub use types::*;

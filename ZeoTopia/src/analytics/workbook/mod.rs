@@ -1,6 +1,7 @@
 //! Multi-sheet workbook schema, manifest construction, snapshot sealing, and sheet selection.
 
 mod manifest;
+pub mod relationships;
 pub mod snapshot;
 pub(crate) mod xlsx_inspect;
 
@@ -9,4 +10,5 @@ pub use manifest::{
     WORKBOOK_SNAPSHOT_FORMAT, WorkbookSchema, WorksheetSchema, build_workbook_schema,
     resolve_visible_sheet,
 };
+pub use relationships::{profile_join_pair, suggest_workbook_relationships};
 pub use snapshot::{build_workbook_snapshot_sqlite, verify_workbook_snapshot};

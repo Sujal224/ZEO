@@ -7,6 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::json;
 
+mod cross_sheet;
+pub use cross_sheet::{CompiledWorkbookQuery, compile_workbook_plan};
+
 use crate::analytics::sql_validator::{AuthorizedSchema, SqlValidationLimits, validate_sql};
 use crate::analytics::{
     AnalyticsError, AnalyticsLimits, AnalyticsPlan, COMPILER_VERSION, ColumnType,
@@ -404,7 +407,7 @@ pub fn compile_plan(
     })
 }
 
-fn lookup_col<'a>(
+pub(crate) fn lookup_col<'a>(
     col_map: &'a BTreeMap<&str, &DatasetColumnSchema>,
     col_id: &str,
 ) -> Result<&'a DatasetColumnSchema, AnalyticsError> {
@@ -421,7 +424,7 @@ fn lookup_col<'a>(
         })
 }
 
-fn coerce_filter_param(
+pub(crate) fn coerce_filter_param(
     val: &FilterValue,
     col_type: ColumnType,
 ) -> Result<BoundParam, AnalyticsError> {
@@ -448,17 +451,17 @@ fn coerce_filter_param(
     }
 }
 
-fn is_safe_sheet_id(raw: &str) -> bool {
+pub(crate) fn is_safe_sheet_id(raw: &str) -> bool {
     raw.strip_prefix('s')
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn is_safe_column_id(raw: &str) -> bool {
+pub(crate) fn is_safe_column_id(raw: &str) -> bool {
     raw.strip_prefix('c')
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn is_safe_alias(raw: &str) -> bool {
+pub(crate) fn is_safe_alias(raw: &str) -> bool {
     let bytes = raw.as_bytes();
     !bytes.is_empty()
         && bytes.len() <= 64
@@ -468,7 +471,7 @@ fn is_safe_alias(raw: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
 }
 
-const fn sqlite_result_type(col_type: ColumnType) -> &'static str {
+pub(crate) const fn sqlite_result_type(col_type: ColumnType) -> &'static str {
     match col_type {
         ColumnType::IntegerMinorUnits => "currency_minor_units",
         ColumnType::Integer => "integer",
