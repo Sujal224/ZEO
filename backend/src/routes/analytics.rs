@@ -9,7 +9,8 @@ use zeo_engine::analytics::{AnalyticsPlan, WorkbookAnalysisPlan};
 use zeo_security::RequestId;
 
 use crate::analytics::{
-    AnalyticsPlanRequest, AnalyticsPlanResponse, execute_plan, execute_workbook_plan, preview_plan,
+    AnalyticsPlanRequest, AnalyticsPlanResponse, FormulaApprovalRequest, FormulaApprovalResponse,
+    approve_cached_formula_plan, execute_plan, execute_workbook_plan, preview_plan,
 };
 use crate::auth::{authenticate_session, verify_csrf_and_origin};
 use crate::error::AppError;
@@ -71,6 +72,21 @@ pub async fn plan_analytics_query(
     let session = authenticate_session(state.db.as_ref(), &headers, &request_id).await?;
     verify_csrf_and_origin(&state.config, &session, &headers, &request_id)?;
     preview_plan(&state, session.owner_id, request_id, request)
+        .await
+        .map(Json)
+}
+
+/// `POST /api/v1/analytics/approvals` — records explicit owner consent bound to
+/// `(revision_id, plan_hash)` for eligible unsupported cached formulas.
+pub async fn approve_analytics_formulas(
+    State(state): State<AppState>,
+    Extension(request_id): Extension<RequestId>,
+    headers: HeaderMap,
+    Json(request): Json<FormulaApprovalRequest>,
+) -> Result<Json<FormulaApprovalResponse>, AppError> {
+    let session = authenticate_session(state.db.as_ref(), &headers, &request_id).await?;
+    verify_csrf_and_origin(&state.config, &session, &headers, &request_id)?;
+    approve_cached_formula_plan(&state, session.owner_id, request_id, request)
         .await
         .map(Json)
 }

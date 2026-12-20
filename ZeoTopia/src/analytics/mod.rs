@@ -8,6 +8,7 @@
 
 pub mod compiler;
 pub mod executor;
+pub mod formula;
 pub mod importer;
 pub mod planner;
 pub mod sql_validator;
@@ -27,6 +28,10 @@ pub use cross_sheet_types::{
     WORKBOOK_COMPILER_VERSION, WORKBOOK_PLAN_VERSION, WorkbookAnalysisPlan, WorkbookAnalysisResult,
 };
 pub use error::AnalyticsError;
+pub use formula::{
+    FormulaCellRecord, FormulaColumnStatus, FormulaDependencyEdge, FormulaDependencyGraph,
+    FormulaEvalStatus, FormulaExpression,
+};
 pub use limits::AnalyticsLimits;
 pub use types::*;
 pub use workbook::{

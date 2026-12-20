@@ -758,6 +758,19 @@ async fn execute_spreadsheet_job(
         return Err(repo_to_sqlx(err));
     }
 
+    if !workbook.formula_records.is_empty()
+        && let Err(err) = documents_repo::save_formula_cells(
+            db.pool(),
+            job.owner_id,
+            &job.revision_id,
+            &workbook.formula_records,
+        )
+        .await
+    {
+        let _ = blobs.delete(&snap_key).await;
+        return Err(repo_to_sqlx(err));
+    }
+
     let _ = jobs_repo::update_revision_stage(
         db.pool(),
         &job.job_id,

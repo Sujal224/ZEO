@@ -8,15 +8,32 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::json;
 
 mod cross_sheet;
-pub use cross_sheet::{CompiledWorkbookQuery, compile_workbook_plan};
+pub use cross_sheet::{CompiledWorkbookQuery, compile_workbook_plan, workbook_plan_approval_hash};
 
 use crate::analytics::sql_validator::{AuthorizedSchema, SqlValidationLimits, validate_sql};
 use crate::analytics::{
     AnalyticsError, AnalyticsLimits, AnalyticsPlan, COMPILER_VERSION, ColumnType,
     DatasetColumnSchema, DatasetSheetSchema, DimensionTransform, FilterExpression, FilterOp,
-    FilterValue, HavingPredicate, MeasureOp, ResultColumn, SortDirection, TextMatchMode,
+    FilterValue, FormulaColumnStatus, HavingPredicate, MeasureOp, ResultColumn, SortDirection,
+    TextMatchMode,
 };
 use crate::util::sha256_hex;
+
+/// Compute the stable plan hash used to bind explicit cached-formula approvals
+/// independently of the `allow_cached_formulas` toggle itself.
+#[must_use]
+pub fn plan_approval_hash(plan: &AnalyticsPlan) -> String {
+    let mut normalized = plan.clone();
+    normalized.allow_cached_formulas = false;
+    sha256_hex(
+        json!({
+            "compiler": COMPILER_VERSION,
+            "plan": normalized,
+        })
+        .to_string()
+        .as_bytes(),
+    )
+}
 
 /// Bound literal parameter passed safely into `rusqlite` parameterized queries.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,6 +53,10 @@ pub struct CompiledQuery {
     pub plan_hash: String,
     pub limit: u32,
     pub authorized_schema: AuthorizedSchema,
+    /// True if any referenced column relies on unsupported cached formulas requiring explicit consent.
+    pub requires_cache_consent: bool,
+    /// Column IDs requiring cached-formula consent.
+    pub consent_columns: Vec<String>,
 }
 
 /// Validate `plan` strictly against `schema` and compile fixed parameterized SQLite SQL.
@@ -82,13 +103,11 @@ pub fn compile_plan(
     let mut group_positions: Vec<String> = Vec::new();
     let mut output_columns: Vec<ResultColumn> = Vec::new();
     let mut allowed_order_fields: BTreeSet<String> = BTreeSet::new();
-    let mut referenced_formula_col = false;
+    let mut formula_usage = FormulaUsage::default();
 
     for (idx, dim) in plan.dimensions.iter().enumerate() {
         let col = lookup_col(&col_map, &dim.column)?;
-        if col.has_formulas {
-            referenced_formula_col = true;
-        }
+        formula_usage.record(col);
         let (expr, alias, out_type) = match dim.transform {
             DimensionTransform::Identity => (
                 col.id.clone(),
@@ -183,9 +202,7 @@ pub fn compile_plan(
                             reason: "non_null_count requires a column".to_owned(),
                         })?;
                 let col = lookup_col(&col_map, col_id)?;
-                if col.has_formulas {
-                    referenced_formula_col = true;
-                }
+                formula_usage.record(col);
                 (
                     format!("COUNT({})", col.id),
                     "integer",
@@ -203,9 +220,7 @@ pub fn compile_plan(
                             reason: "distinct_count requires a column".to_owned(),
                         })?;
                 let col = lookup_col(&col_map, col_id)?;
-                if col.has_formulas {
-                    referenced_formula_col = true;
-                }
+                formula_usage.record(col);
                 (
                     format!("COUNT(DISTINCT {})", col.id),
                     "integer",
@@ -223,9 +238,7 @@ pub fn compile_plan(
                             reason: "numeric aggregation requires a column".to_owned(),
                         })?;
                 let col = lookup_col(&col_map, col_id)?;
-                if col.has_formulas {
-                    referenced_formula_col = true;
-                }
+                formula_usage.record(col);
                 if !col.col_type.is_numeric()
                     && !matches!(measure.op, MeasureOp::Min | MeasureOp::Max)
                 {
@@ -305,9 +318,7 @@ pub fn compile_plan(
     for filter in &plan.filters {
         predicate_count = predicate_count.saturating_add(1);
         let col = lookup_col(&col_map, &filter.column)?;
-        if col.has_formulas {
-            referenced_formula_col = true;
-        }
+        formula_usage.record(col);
         match filter.op {
             FilterOp::IsNull => {
                 where_clauses.push(format!("{} IS NULL", col.id));
@@ -343,7 +354,7 @@ pub fn compile_plan(
             limits,
             1,
             &mut predicate_count,
-            &mut referenced_formula_col,
+            &mut formula_usage,
             &mut params,
         )?;
         where_clauses.push(sql_expr);
@@ -364,13 +375,12 @@ pub fn compile_plan(
         params.push(param);
     }
 
-    // Agent.md §10: refuse calculations touching formula cells unless explicitly acknowledged.
-    if referenced_formula_col && !plan.allow_cached_formulas {
-        return Err(AnalyticsError::UnsupportedFormula {
-            reason: "plan depends on formula cells; set allow_cached_formulas=true only after reviewing warning"
-                .to_owned(),
-        });
-    }
+    // Phase 4.5.4 formula policy:
+    // - Blocked formulas (cycles, hidden deps, external refs, forbidden fns, missing caches)
+    //   are ALWAYS refused even if allow_cached_formulas=true.
+    // - Unsupported eligible cached formulas (or legacy unverified formulas) require explicit consent.
+    // - Recalculated & verified formula columns execute directly against materialized snapshot values.
+    formula_usage.enforce(plan.allow_cached_formulas)?;
 
     let mut sql = format!(
         "SELECT {} FROM {}",
@@ -435,6 +445,9 @@ pub fn compile_plan(
         .as_bytes(),
     );
 
+    let consent_columns: Vec<String> = formula_usage.consent_columns.into_iter().collect();
+    let requires_cache_consent = !consent_columns.is_empty();
+
     Ok(CompiledQuery {
         sql: validated.sql,
         params,
@@ -442,7 +455,51 @@ pub fn compile_plan(
         plan_hash,
         limit: plan.limit,
         authorized_schema,
+        requires_cache_consent,
+        consent_columns,
     })
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct FormulaUsage {
+    pub blocked_columns: BTreeSet<String>,
+    pub consent_columns: BTreeSet<String>,
+}
+
+impl FormulaUsage {
+    pub(crate) fn record(&mut self, col: &DatasetColumnSchema) {
+        match col.formula_status {
+            FormulaColumnStatus::Blocked => {
+                self.blocked_columns.insert(col.id.clone());
+            }
+            FormulaColumnStatus::RequiresCacheConsent => {
+                self.consent_columns.insert(col.id.clone());
+            }
+            FormulaColumnStatus::Verified => {}
+            FormulaColumnStatus::None => {
+                // Legacy Phase 03.5 snapshots stored has_formulas=true with no formula_status.
+                if col.has_formulas {
+                    self.consent_columns.insert(col.id.clone());
+                }
+            }
+        }
+    }
+
+    pub(crate) fn enforce(&self, allow_cached_formulas: bool) -> Result<(), AnalyticsError> {
+        if !self.blocked_columns.is_empty() {
+            return Err(AnalyticsError::UnsupportedFormula {
+                reason: "plan depends on blocked formula cells (cycle, hidden/external dependency, forbidden function, or absent cache)"
+                    .to_owned(),
+            });
+        }
+        if !self.consent_columns.is_empty() && !allow_cached_formulas {
+            return Err(AnalyticsError::UnsupportedFormula {
+                reason: "plan depends on unsupported cached formula cells; explicit revision+plan approval and allow_cached_formulas=true are required"
+                    .to_owned(),
+            });
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn lookup_col<'a>(
@@ -525,7 +582,7 @@ fn compile_filter_expr(
     limits: &AnalyticsLimits,
     depth: usize,
     predicate_count: &mut usize,
-    referenced_formula_col: &mut bool,
+    formula_usage: &mut FormulaUsage,
     params: &mut Vec<BoundParam>,
 ) -> Result<String, AnalyticsError> {
     if depth > limits.max_filter_depth {
@@ -537,9 +594,7 @@ fn compile_filter_expr(
         FilterExpression::Predicate(filter) => {
             *predicate_count = predicate_count.saturating_add(1);
             let col = lookup_col(col_map, &filter.column)?;
-            if col.has_formulas {
-                *referenced_formula_col = true;
-            }
+            formula_usage.record(col);
             match filter.op {
                 FilterOp::IsNull => Ok(format!("{} IS NULL", col.id)),
                 FilterOp::IsNotNull => Ok(format!("{} IS NOT NULL", col.id)),
@@ -582,7 +637,7 @@ fn compile_filter_expr(
                     limits,
                     depth + 1,
                     predicate_count,
-                    referenced_formula_col,
+                    formula_usage,
                     params,
                 )?);
             }
@@ -595,7 +650,7 @@ fn compile_filter_expr(
                 limits,
                 depth + 1,
                 predicate_count,
-                referenced_formula_col,
+                formula_usage,
                 params,
             )?;
             Ok(format!("(NOT ({inner}))"))
@@ -608,9 +663,7 @@ fn compile_filter_expr(
         } => {
             *predicate_count = predicate_count.saturating_add(1);
             let col = lookup_col(col_map, column)?;
-            if col.has_formulas {
-                *referenced_formula_col = true;
-            }
+            formula_usage.record(col);
             params.push(coerce_filter_param(low, col.col_type)?);
             params.push(coerce_filter_param(high, col.col_type)?);
             let kw = if *negated { "NOT BETWEEN" } else { "BETWEEN" };
@@ -623,9 +676,7 @@ fn compile_filter_expr(
         } => {
             *predicate_count = predicate_count.saturating_add(1);
             let col = lookup_col(col_map, column)?;
-            if col.has_formulas {
-                *referenced_formula_col = true;
-            }
+            formula_usage.record(col);
             if values.is_empty() || values.len() > 128 {
                 return Err(AnalyticsError::InvalidPlan {
                     reason: "IN list size must be between 1 and 128".to_owned(),
@@ -647,9 +698,7 @@ fn compile_filter_expr(
         } => {
             *predicate_count = predicate_count.saturating_add(1);
             let col = lookup_col(col_map, column)?;
-            if col.has_formulas {
-                *referenced_formula_col = true;
-            }
+            formula_usage.record(col);
             if col.col_type != ColumnType::String {
                 return Err(AnalyticsError::InvalidPlan {
                     reason: "text matching requires a string column".to_owned(),

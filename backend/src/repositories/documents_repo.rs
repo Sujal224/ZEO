@@ -628,6 +628,8 @@ pub async fn resolve_authorized_revisions(
 /// Authorized dataset snapshot metadata and schema required for read-only query execution.
 #[derive(Debug, Clone)]
 pub struct AuthorizedDatasetSnapshot {
+    pub document_id: String,
+    pub revision_id: String,
     pub workbook_id: Option<String>,
     pub snapshot_format: String,
     pub schema_json: String,
@@ -647,8 +649,8 @@ pub async fn get_authorized_dataset_snapshot(
     revision_number: u32,
 ) -> Result<AuthorizedDatasetSnapshot, RepoError> {
     let row = sqlx::query(
-        "SELECT ds.workbook_id, ds.snapshot_format, ds.schema_json, ds.snapshot_key,
-                ds.snapshot_hash, ds.warnings_json
+        "SELECT d.id AS document_id, ds.revision_id, ds.workbook_id, ds.snapshot_format,
+                ds.schema_json, ds.snapshot_key, ds.snapshot_hash, ds.warnings_json
          FROM datasets ds
          INNER JOIN revisions r ON r.id = ds.revision_id AND r.owner_id = ds.owner_id
          INNER JOIN documents d ON d.id = r.document_id AND d.owner_id = r.owner_id
@@ -672,6 +674,8 @@ pub async fn get_authorized_dataset_snapshot(
     };
 
     Ok(AuthorizedDatasetSnapshot {
+        document_id: row.try_get("document_id")?,
+        revision_id: row.try_get("revision_id")?,
         workbook_id: row.try_get("workbook_id")?,
         snapshot_format: row.try_get("snapshot_format")?,
         schema_json: row.try_get("schema_json")?,
@@ -684,6 +688,7 @@ pub async fn get_authorized_dataset_snapshot(
 /// Authorized sealed `workbook-sqlite-v1` snapshot and visible sheet schemas for cross-sheet queries.
 #[derive(Debug, Clone)]
 pub struct AuthorizedWorkbookSnapshot {
+    pub document_id: String,
     pub workbook_id: String,
     pub revision_id: String,
     pub snapshot_format: String,
@@ -703,7 +708,8 @@ pub async fn get_authorized_workbook_snapshot(
 ) -> Result<AuthorizedWorkbookSnapshot, RepoError> {
     let owner_str = owner_id.to_string();
     let row = sqlx::query(
-        "SELECT w.id, w.revision_id, w.snapshot_format, w.snapshot_key, w.snapshot_hash, w.warnings_json
+        "SELECT d.id AS document_id, w.id, w.revision_id, w.snapshot_format,
+                w.snapshot_key, w.snapshot_hash, w.warnings_json
          FROM workbooks w
          INNER JOIN revisions r ON r.id = w.revision_id AND r.owner_id = w.owner_id
          INNER JOIN documents d ON d.id = r.document_id AND d.owner_id = r.owner_id
@@ -725,6 +731,7 @@ pub async fn get_authorized_workbook_snapshot(
         return Err(RepoError::NotFound);
     };
 
+    let document_id: String = row.try_get("document_id")?;
     let revision_id: String = row.try_get("revision_id")?;
     let snapshot_key: Option<String> = row.try_get("snapshot_key")?;
     let snapshot_hash: Option<String> = row.try_get("snapshot_hash")?;
@@ -749,6 +756,7 @@ pub async fn get_authorized_workbook_snapshot(
     }
 
     Ok(AuthorizedWorkbookSnapshot {
+        document_id,
         workbook_id: row.try_get("id")?,
         revision_id,
         snapshot_format: row.try_get("snapshot_format")?,
@@ -757,4 +765,115 @@ pub async fn get_authorized_workbook_snapshot(
         sheet_schemas_json,
         warnings_json: row.try_get("warnings_json")?,
     })
+}
+
+/// Private operational persistence of evaluated formula cells for one staged revision.
+pub async fn save_formula_cells(
+    pool: &SqlitePool,
+    owner_id: OwnerId,
+    revision_id: &str,
+    records: &[zeo_engine::analytics::FormulaCellRecord],
+) -> Result<(), RepoError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let owner_str = owner_id.to_string();
+    let now = utc_now_iso8601();
+
+    sqlx::query("DELETE FROM formula_cells WHERE revision_id = ? AND owner_id = ?")
+        .bind(revision_id)
+        .bind(&owner_str)
+        .execute(&mut *tx)
+        .await?;
+
+    for rec in records {
+        let cell_id = format!("fc_{}", uuid::Uuid::new_v4().simple());
+        let deps_json =
+            serde_json::to_string(&rec.dependencies).unwrap_or_else(|_| "[]".to_owned());
+        sqlx::query(
+            "INSERT INTO formula_cells
+             (id, revision_id, owner_id, sheet_id, cell_ref, column_id, formula_text,
+              has_cached_value, dependencies_json, eval_status, discrepancy, warning_code, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&cell_id)
+        .bind(revision_id)
+        .bind(&owner_str)
+        .bind(&rec.sheet_id)
+        .bind(&rec.cell_ref)
+        .bind(&rec.column_id)
+        .bind(&rec.formula_text)
+        .bind(i64::from(rec.has_cached_value))
+        .bind(&deps_json)
+        .bind(rec.status.as_str())
+        .bind(i64::from(rec.discrepancy))
+        .bind(&rec.warning_code)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Record explicit owner approval to use saved cached values for a specific `(revision_id, plan_hash)`.
+pub async fn record_formula_approval(
+    pool: &SqlitePool,
+    owner_id: OwnerId,
+    document_id: &str,
+    revision_id: &str,
+    plan_hash: &str,
+    approved_columns: &[String],
+) -> Result<String, RepoError> {
+    let approval_id = format!("fap_{}", uuid::Uuid::new_v4().simple());
+    let owner_str = owner_id.to_string();
+    let cols_json = serde_json::to_string(approved_columns).unwrap_or_else(|_| "[]".to_owned());
+    let now = utc_now_iso8601();
+
+    sqlx::query(
+        "INSERT INTO formula_approvals
+         (id, owner_id, document_id, revision_id, plan_hash, approved_columns_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(owner_id, revision_id, plan_hash) DO UPDATE SET
+           approved_columns_json = excluded.approved_columns_json",
+    )
+    .bind(&approval_id)
+    .bind(&owner_str)
+    .bind(document_id)
+    .bind(revision_id)
+    .bind(plan_hash)
+    .bind(&cols_json)
+    .bind(&now)
+    .execute(pool)
+    .await?;
+
+    let saved_id: String = sqlx::query_scalar(
+        "SELECT id FROM formula_approvals
+         WHERE owner_id = ? AND revision_id = ? AND plan_hash = ? LIMIT 1",
+    )
+    .bind(&owner_str)
+    .bind(revision_id)
+    .bind(plan_hash)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(saved_id)
+}
+
+/// Check whether an explicit owner-scoped approval exists for `(revision_id, plan_hash)`.
+pub async fn has_formula_approval(
+    pool: &SqlitePool,
+    owner_id: OwnerId,
+    revision_id: &str,
+    plan_hash: &str,
+) -> Result<bool, RepoError> {
+    let exists: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM formula_approvals
+         WHERE owner_id = ? AND revision_id = ? AND plan_hash = ? LIMIT 1",
+    )
+    .bind(owner_id.to_string())
+    .bind(revision_id)
+    .bind(plan_hash)
+    .fetch_optional(pool)
+    .await?;
+    Ok(exists.is_some())
 }

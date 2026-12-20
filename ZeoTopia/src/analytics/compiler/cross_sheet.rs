@@ -17,8 +17,8 @@ use crate::analytics::sql_validator::{AuthorizedSchema, SqlValidationLimits, val
 use crate::analytics::{
     AnalyticsError, AnalyticsLimits, ColumnType, CompareTotalsSpec, CrossSheetOperation,
     DatasetColumnSchema, DatasetSheetSchema, DimensionTransform, FilterOp, FilterSpec,
-    JoinKeyProfile, JoinSpec, JoinType, MeasureOp, RelationshipCardinality, ResultColumn,
-    UnionSpec, WORKBOOK_COMPILER_VERSION, WorkbookAnalysisPlan,
+    FormulaColumnStatus, JoinKeyProfile, JoinSpec, JoinType, MeasureOp, RelationshipCardinality,
+    ResultColumn, UnionSpec, WORKBOOK_COMPILER_VERSION, WorkbookAnalysisPlan,
 };
 use crate::util::sha256_hex;
 
@@ -1249,17 +1249,53 @@ fn build_col_map(sheet: &DatasetSheetSchema) -> BTreeMap<&str, &DatasetColumnSch
     sheet.columns.iter().map(|c| (c.id.as_str(), c)).collect()
 }
 
+/// Compute the stable workbook plan hash used to bind explicit cached-formula approvals
+/// independently of the `allow_cached_formulas` toggle itself.
+#[must_use]
+pub fn workbook_plan_approval_hash(plan: &WorkbookAnalysisPlan) -> String {
+    let mut normalized = plan.clone();
+    normalized.allow_cached_formulas = false;
+    sha256_hex(
+        json!({
+            "compiler": WORKBOOK_COMPILER_VERSION,
+            "plan": normalized,
+        })
+        .to_string()
+        .as_bytes(),
+    )
+}
+
 fn guard_formula(
     col: &DatasetColumnSchema,
     allow_cached_formulas: bool,
 ) -> Result<(), AnalyticsError> {
-    if col.has_formulas && !allow_cached_formulas {
-        return Err(AnalyticsError::UnsupportedFormula {
-            reason: "plan depends on formula cells; set allow_cached_formulas=true only after reviewing warning"
+    match col.formula_status {
+        FormulaColumnStatus::Blocked => Err(AnalyticsError::UnsupportedFormula {
+            reason: "plan depends on blocked formula cells (cycle, hidden/external dependency, forbidden function, or absent cache)"
                 .to_owned(),
-        });
+        }),
+        FormulaColumnStatus::RequiresCacheConsent => {
+            if !allow_cached_formulas {
+                Err(AnalyticsError::UnsupportedFormula {
+                    reason: "plan depends on unsupported cached formula cells; explicit approval and allow_cached_formulas=true are required"
+                        .to_owned(),
+                })
+            } else {
+                Ok(())
+            }
+        }
+        FormulaColumnStatus::Verified => Ok(()),
+        FormulaColumnStatus::None => {
+            if col.has_formulas && !allow_cached_formulas {
+                Err(AnalyticsError::UnsupportedFormula {
+                    reason: "plan depends on formula cells; set allow_cached_formulas=true only after reviewing warning"
+                        .to_owned(),
+                })
+            } else {
+                Ok(())
+            }
+        }
     }
-    Ok(())
 }
 
 fn qualify(table_alias: Option<&str>, col_id: &str) -> String {

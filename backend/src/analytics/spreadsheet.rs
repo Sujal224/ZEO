@@ -79,6 +79,42 @@ fn workbook_resolved_frame(
     })
 }
 
+fn formula_warning_frame(
+    doc: &AuthorizedRevision,
+    sheet_id: &str,
+    schema: &DatasetSheetSchema,
+    warnings: &Value,
+) -> Option<Value> {
+    let formula_warnings: Vec<String> = warnings
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|w| w.starts_with("FORMULA_"))
+        .map(str::to_owned)
+        .collect();
+    if formula_warnings.is_empty() && schema.formula_discrepancy_count == 0 {
+        return None;
+    }
+    let requires_consent = formula_warnings
+        .iter()
+        .any(|w| w.starts_with("FORMULA_CACHE_CONSENT_REQUIRED:"));
+    let blocked = formula_warnings
+        .iter()
+        .any(|w| w.starts_with("FORMULA_BLOCKED_"));
+    Some(json!({
+        "type": "formula.warning",
+        "document_id": doc.document_id,
+        "revision": doc.revision_number,
+        "sheet_id": sheet_id,
+        "formula_cell_count": schema.formula_cell_count,
+        "discrepancy_count": schema.formula_discrepancy_count,
+        "requires_consent": requires_consent,
+        "blocked": blocked,
+        "warnings": formula_warnings,
+    }))
+}
+
 fn visible_sheet_list(bundle: &DocumentSchemaBundle) -> String {
     bundle
         .sheets
@@ -185,6 +221,7 @@ pub(crate) async fn answer(
     let ds = &bundle.sheets[idx];
     let schema = &parsed_schemas[idx];
     let resolved_frame = workbook_resolved_frame(doc, &bundle, std::slice::from_ref(&ds.sheet_id));
+    let formula_frame = formula_warning_frame(doc, &ds.sheet_id, schema, &ds.warnings);
 
     if ds.warnings.as_array().is_some_and(|warnings| {
         warnings.iter().any(|v| {
@@ -201,9 +238,13 @@ pub(crate) async fn answer(
     }
 
     let Some(plan) = plan_question(question, &ds.dataset_id, doc.revision_number, schema) else {
+        let mut clarify_frames = vec![resolved_frame];
+        if let Some(fw) = formula_frame {
+            clarify_frames.push(fw);
+        }
         return Ok(clarify(
-            "Please name one column with stored values and an operation, such as “Sum revenue by quarter for 2026” or “Count rows”. For a separate document question, add it after a semicolon.",
-            vec![resolved_frame],
+            "Please name one column with stored or verified values and an operation, such as “Sum revenue by quarter for 2026” or “Count rows”. Unsupported cached formulas require explicit approval; blocked formulas cannot be queried.",
+            clarify_frames,
         ));
     };
 
@@ -261,7 +302,12 @@ pub(crate) async fn answer(
     .await
     .map_err(|_| ())?;
 
-    let mut frames = vec![resolved_frame, citation, report["table"].clone()];
+    let mut frames = vec![resolved_frame];
+    if let Some(fw) = formula_frame {
+        frames.push(fw);
+    }
+    frames.push(citation);
+    frames.push(report["table"].clone());
     if !report["chart"].is_null() {
         frames.push(report["chart"].clone());
     }

@@ -31,6 +31,8 @@ async fn build_two_table_snapshot() -> Result<Vec<u8>, Box<dyn std::error::Error
             header_row: 1,
             date_system: "iso8601".to_owned(),
             has_formulas: false,
+            formula_cell_count: 0,
+            formula_discrepancy_count: 0,
             columns: vec![
                 DatasetColumnSchema {
                     id: "c1".to_owned(),
@@ -42,6 +44,7 @@ async fn build_two_table_snapshot() -> Result<Vec<u8>, Box<dyn std::error::Error
                     nullable: false,
                     null_count: 0,
                     has_formulas: false,
+                    formula_status: zeo_engine::analytics::FormulaColumnStatus::None,
                     notes: None,
                 },
                 DatasetColumnSchema {
@@ -54,6 +57,7 @@ async fn build_two_table_snapshot() -> Result<Vec<u8>, Box<dyn std::error::Error
                     nullable: false,
                     null_count: 0,
                     has_formulas: false,
+                    formula_status: zeo_engine::analytics::FormulaColumnStatus::None,
                     notes: None,
                 },
                 DatasetColumnSchema {
@@ -66,6 +70,7 @@ async fn build_two_table_snapshot() -> Result<Vec<u8>, Box<dyn std::error::Error
                     nullable: false,
                     null_count: 0,
                     has_formulas: false,
+                    formula_status: zeo_engine::analytics::FormulaColumnStatus::None,
                     notes: None,
                 },
             ],

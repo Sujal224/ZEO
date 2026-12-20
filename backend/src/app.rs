@@ -76,6 +76,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/chat", post(chat::post_chat))
         .route("/analytics/plan", post(analytics::plan_analytics_query))
+        .route(
+            "/analytics/approvals",
+            post(analytics::approve_analytics_formulas),
+        )
         .route("/analytics/query", post(analytics::run_analytics_query))
         .route("/runs/{id}", get(runs::get_run))
         .route("/runs/{id}/cancel", post(runs::cancel_run))

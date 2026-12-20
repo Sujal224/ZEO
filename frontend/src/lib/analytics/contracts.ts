@@ -61,3 +61,18 @@ export const WorkbookResolvedEventSchema = z.object({
   warnings: z.array(z.string()).default([]),
 });
 export type WorkbookResolvedEvent = z.infer<typeof WorkbookResolvedEventSchema>;
+
+export const FormulaWarningEventSchema = z.object({
+  v: z.literal(1),
+  type: z.literal("formula.warning"),
+  run_id: z.string(),
+  document_id: z.string(),
+  revision: z.number().int().positive(),
+  sheet_id: z.string(),
+  formula_cell_count: z.number().int().nonnegative(),
+  discrepancy_count: z.number().int().nonnegative(),
+  requires_consent: z.boolean(),
+  blocked: z.boolean(),
+  warnings: z.array(z.string()).default([]),
+});
+export type FormulaWarningEvent = z.infer<typeof FormulaWarningEventSchema>;
