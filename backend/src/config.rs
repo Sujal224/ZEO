@@ -31,6 +31,13 @@ const DEFAULT_CHAT_CONTEXT_LIMIT_TOKENS: usize = 16_384;
 const DEFAULT_CHAT_MAX_OUTPUT_TOKENS: usize = 4_096;
 const DEFAULT_CHAT_TIMEOUT_SECS: u64 = 60;
 const DEFAULT_CHAT_MAX_RETRIES: u32 = 1;
+const DEFAULT_RAG_MAX_CANDIDATES: u32 = 40;
+const DEFAULT_RAG_MAX_PASSAGES: usize = 12;
+const DEFAULT_RAG_BROAD_MAX_PASSAGES: usize = 18;
+const DEFAULT_RAG_EVIDENCE_TOKEN_BUDGET: usize = 6_000;
+const DEFAULT_RAG_NEIGHBOR_WINDOW: u32 = 1;
+const DEFAULT_RAG_MAX_NEIGHBOR_SEEDS: usize = 3;
+const DEFAULT_RAG_MAX_LEXICAL_SCAN_CHUNKS: u32 = 1_000;
 
 /// Deployment environment classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +160,22 @@ pub struct AppConfig {
     pub chat_timeout_secs: u64,
     #[validate(range(min = 0, max = 2))]
     pub chat_max_retries: u32,
+    #[validate(range(min = 1, max = 100))]
+    pub rag_max_candidates: u32,
+    #[validate(range(min = 1, max = 64))]
+    pub rag_max_passages: usize,
+    #[validate(range(min = 1, max = 64))]
+    pub rag_broad_max_passages: usize,
+    #[validate(range(min = 256, max = 131_072))]
+    pub rag_evidence_token_budget: usize,
+    #[validate(range(min = 0, max = 4))]
+    pub rag_neighbor_window: u32,
+    #[validate(range(min = 0, max = 16))]
+    pub rag_max_neighbor_seeds: usize,
+    pub rag_hybrid_enabled: bool,
+    #[validate(range(min = 0, max = 2_000))]
+    pub rag_max_lexical_scan_chunks: u32,
+    pub rag_adaptive_enabled: bool,
     pub readiness_require_database: bool,
     pub readiness_require_qdrant: bool,
     pub readiness_require_engine: bool,
@@ -201,6 +224,18 @@ impl fmt::Debug for AppConfig {
             .field("chat_max_output_tokens", &self.chat_max_output_tokens)
             .field("chat_timeout_secs", &self.chat_timeout_secs)
             .field("chat_max_retries", &self.chat_max_retries)
+            .field("rag_max_candidates", &self.rag_max_candidates)
+            .field("rag_max_passages", &self.rag_max_passages)
+            .field("rag_broad_max_passages", &self.rag_broad_max_passages)
+            .field("rag_evidence_token_budget", &self.rag_evidence_token_budget)
+            .field("rag_neighbor_window", &self.rag_neighbor_window)
+            .field("rag_max_neighbor_seeds", &self.rag_max_neighbor_seeds)
+            .field("rag_hybrid_enabled", &self.rag_hybrid_enabled)
+            .field(
+                "rag_max_lexical_scan_chunks",
+                &self.rag_max_lexical_scan_chunks,
+            )
+            .field("rag_adaptive_enabled", &self.rag_adaptive_enabled)
             .field(
                 "readiness_require_database",
                 &self.readiness_require_database,
@@ -341,8 +376,8 @@ impl AppConfig {
         let embed_timeout_secs =
             parse_num(&lookup, "EMBED_TIMEOUT_SECS", DEFAULT_EMBED_TIMEOUT_SECS)?;
         let embed_max_retries = parse_num(&lookup, "EMBED_MAX_RETRIES", DEFAULT_EMBED_MAX_RETRIES)?;
-        let embed_query_prefix = non_empty(&lookup, "EMBED_QUERY_PREFIX");
-        let embed_document_prefix = non_empty(&lookup, "EMBED_DOCUMENT_PREFIX");
+        let embed_query_prefix = non_empty_preserve_spaces(&lookup, "EMBED_QUERY_PREFIX");
+        let embed_document_prefix = non_empty_preserve_spaces(&lookup, "EMBED_DOCUMENT_PREFIX");
 
         let chat_base_url = non_empty(&lookup, "CHAT_BASE_URL");
         let chat_api_key = non_empty(&lookup, "CHAT_API_KEY").map(Redacted::new);
@@ -359,6 +394,34 @@ impl AppConfig {
         )?;
         let chat_timeout_secs = parse_num(&lookup, "CHAT_TIMEOUT_SECS", DEFAULT_CHAT_TIMEOUT_SECS)?;
         let chat_max_retries = parse_num(&lookup, "CHAT_MAX_RETRIES", DEFAULT_CHAT_MAX_RETRIES)?;
+
+        let rag_max_candidates =
+            parse_num(&lookup, "RAG_MAX_CANDIDATES", DEFAULT_RAG_MAX_CANDIDATES)?;
+        let rag_max_passages = parse_num(&lookup, "RAG_MAX_PASSAGES", DEFAULT_RAG_MAX_PASSAGES)?;
+        let rag_broad_max_passages = parse_num(
+            &lookup,
+            "RAG_BROAD_MAX_PASSAGES",
+            DEFAULT_RAG_BROAD_MAX_PASSAGES,
+        )?;
+        let rag_evidence_token_budget = parse_num(
+            &lookup,
+            "RAG_EVIDENCE_TOKEN_BUDGET",
+            DEFAULT_RAG_EVIDENCE_TOKEN_BUDGET,
+        )?;
+        let rag_neighbor_window =
+            parse_num(&lookup, "RAG_NEIGHBOR_WINDOW", DEFAULT_RAG_NEIGHBOR_WINDOW)?;
+        let rag_max_neighbor_seeds = parse_num(
+            &lookup,
+            "RAG_MAX_NEIGHBOR_SEEDS",
+            DEFAULT_RAG_MAX_NEIGHBOR_SEEDS,
+        )?;
+        let rag_hybrid_enabled = parse_bool(&lookup, "RAG_HYBRID_ENABLED", true)?;
+        let rag_max_lexical_scan_chunks = parse_num(
+            &lookup,
+            "RAG_MAX_LEXICAL_SCAN_CHUNKS",
+            DEFAULT_RAG_MAX_LEXICAL_SCAN_CHUNKS,
+        )?;
+        let rag_adaptive_enabled = parse_bool(&lookup, "RAG_ADAPTIVE_ENABLED", true)?;
 
         let readiness_require_database =
             parse_bool(&lookup, "ZEO_READINESS_REQUIRE_DATABASE", true)?;
@@ -408,6 +471,15 @@ impl AppConfig {
             chat_max_output_tokens,
             chat_timeout_secs,
             chat_max_retries,
+            rag_max_candidates,
+            rag_max_passages,
+            rag_broad_max_passages,
+            rag_evidence_token_budget,
+            rag_neighbor_window,
+            rag_max_neighbor_seeds,
+            rag_hybrid_enabled,
+            rag_max_lexical_scan_chunks,
+            rag_adaptive_enabled,
             readiness_require_database,
             readiness_require_qdrant,
             readiness_require_engine,
@@ -537,6 +609,17 @@ fn non_empty<F: Fn(&str) -> Option<String>>(lookup: &F, key: &str) -> Option<Str
     lookup(key)
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
+}
+
+/// Preserve intentional leading/trailing spaces (e.g. BGE/E5 query prefixes like `"query: "`)
+/// while stripping CR/LF line endings and treating whitespace-only values as unset.
+fn non_empty_preserve_spaces<F: Fn(&str) -> Option<String>>(
+    lookup: &F,
+    key: &str,
+) -> Option<String> {
+    lookup(key)
+        .map(|s| s.trim_matches(['\r', '\n']).to_owned())
+        .filter(|s| !s.trim().is_empty())
 }
 
 fn parse_num<T, F>(lookup: &F, key: &'static str, default: T) -> Result<T, ConfigError>

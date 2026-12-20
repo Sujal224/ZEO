@@ -26,7 +26,10 @@ use zeo_engine::port::EngineHealth;
 use zeo_engine::rag::estimate_tokens;
 use zeo_security::Redacted;
 
+use crate::http_embedder::{classify_reqwest_error, safe_error_hint};
+
 const MAX_SSE_LINE_BYTES: usize = 65_536;
+const MAX_CONNECT_TIMEOUT_SECS: u64 = 20;
 
 /// Configuration for `HttpChatProvider`.
 #[derive(Clone)]
@@ -165,7 +168,11 @@ impl HttpChatProvider {
             };
 
         let client = Client::builder()
-            .connect_timeout(config.timeout.min(Duration::from_secs(5)))
+            .connect_timeout(
+                config
+                    .timeout
+                    .min(Duration::from_secs(MAX_CONNECT_TIMEOUT_SECS)),
+            )
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|err| ChatProviderError::Unavailable {
@@ -279,20 +286,44 @@ impl ChatProvider for HttpChatProvider {
                 let resp = match send_res {
                     Ok(Ok(r)) => r,
                     Ok(Err(err)) => {
+                        let (kind, msg) = classify_reqwest_error("chat", &err);
+                        let hint = safe_error_hint(&err);
+                        tracing::warn!(
+                            attempt = attempt + 1,
+                            max_attempts,
+                            kind,
+                            is_connect = err.is_connect(),
+                            is_timeout = err.is_timeout(),
+                            hint = %hint,
+                            reason = %msg,
+                            "chat provider request failed"
+                        );
                         if err.is_connect() && attempt + 1 < max_attempts {
                             tokio::time::sleep(self.backoff_for_attempt(attempt)).await;
                             continue;
                         }
+                        if err.is_connect() {
+                            return Err(ChatProviderError::Unavailable {
+                                reason: msg,
+                                retryable_pre_output: true,
+                            });
+                        }
                         if err.is_timeout() {
-                            // Ambiguous timeout after POST — never auto-retry paid inference!
+                            // Ambiguous timeout after TCP connect — never auto-retry paid inference!
                             return Err(ChatProviderError::Timeout { ambiguous: true });
                         }
                         return Err(ChatProviderError::Unavailable {
-                            reason: "chat provider unreachable".to_owned(),
-                            retryable_pre_output: err.is_connect(),
+                            reason: msg,
+                            retryable_pre_output: false,
                         });
                     }
                     Err(_) => {
+                        tracing::warn!(
+                            attempt = attempt + 1,
+                            max_attempts,
+                            timeout_secs = self.config.timeout.as_secs(),
+                            "chat provider handshake timed out"
+                        );
                         // Ambiguous handshake timeout — never auto-retry paid inference!
                         return Err(ChatProviderError::Timeout { ambiguous: true });
                     }
@@ -342,13 +373,28 @@ impl ChatProvider for HttpChatProvider {
 
                 let maybe_bytes = match chunk_res {
                     Ok(Ok(b)) => b,
-                    Ok(Err(_)) => {
+                    Ok(Err(err)) => {
+                        let (kind, msg) = classify_reqwest_error("chat stream", &err);
+                        let hint = safe_error_hint(&err);
+                        tracing::warn!(
+                            kind,
+                            is_connect = err.is_connect(),
+                            is_timeout = err.is_timeout(),
+                            hint = %hint,
+                            emitted_any_output,
+                            "chat stream read interrupted"
+                        );
                         return Err(ChatProviderError::Unavailable {
-                            reason: "chat stream interrupted".to_owned(),
+                            reason: msg,
                             retryable_pre_output: !emitted_any_output,
                         });
                     }
                     Err(_) => {
+                        tracing::warn!(
+                            timeout_secs = self.config.timeout.as_secs(),
+                            emitted_any_output,
+                            "chat stream read timed out"
+                        );
                         return Err(ChatProviderError::Timeout { ambiguous: true });
                     }
                 };

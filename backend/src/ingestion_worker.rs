@@ -25,6 +25,7 @@ use zeo_engine::util::sha256_hex;
 use crate::blob_store::{BlobStore, BlobStoreError, generate_blob_key};
 use crate::clock::utc_now_iso8601;
 use crate::db::Database;
+use crate::http_embedder::is_slow_network_reason;
 use crate::knowledge::{KnowledgeChunk, KnowledgeStore};
 use crate::repositories::jobs_repo::{self, PublishRevisionParams};
 use uuid::Uuid;
@@ -297,12 +298,16 @@ pub async fn execute_claimed_job(
             Err(err) => {
                 let (code, retryable, reason) = match err {
                     EmbeddingError::Unavailable { reason } => {
-                        let non_retryable = reason.contains("HTTP 400")
-                            || reason.contains("HTTP 401")
-                            || reason.contains("HTTP 403")
-                            || reason.contains("HTTP 404")
-                            || reason.contains("HTTP 422");
-                        ("EMBEDDER_UNAVAILABLE", !non_retryable, reason)
+                        if is_slow_network_reason(&reason) {
+                            ("NETWORK_TIMEOUT", true, reason)
+                        } else {
+                            let non_retryable = reason.contains("HTTP 400")
+                                || reason.contains("HTTP 401")
+                                || reason.contains("HTTP 403")
+                                || reason.contains("HTTP 404")
+                                || reason.contains("HTTP 422");
+                            ("EMBEDDER_UNAVAILABLE", !non_retryable, reason)
+                        }
                     }
                     EmbeddingError::CountMismatch { expected, actual } => (
                         "EMBEDDING_COUNT_MISMATCH",

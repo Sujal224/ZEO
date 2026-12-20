@@ -28,6 +28,7 @@ use crate::auth::{
     authenticate_session, extract_idempotency_key, sha256_hex, verify_csrf_and_origin,
 };
 use crate::error::AppError;
+use crate::http_embedder::is_slow_network_reason;
 use crate::repositories::runs_repo::{self, FinishRunParams, NewRunSource, ReserveChatOutcome};
 use crate::repositories::{RepoError, auth_repo, documents_repo};
 use crate::state::AppState;
@@ -455,7 +456,10 @@ async fn drive_sse_run(ctx: SseRunContext, engine_request: EngineRequest) {
         && terminal_failure.is_none()
         && let Some(err) = engine_err
     {
-        let (code, retryable) = match err {
+        let (code, retryable) = match &err {
+            EngineError::Unavailable { reason } if is_slow_network_reason(reason) => {
+                ("NETWORK_TIMEOUT", true)
+            }
             EngineError::Unavailable { .. } => ("DEPENDENCY_UNAVAILABLE", true),
             EngineError::Cancelled => ("CANCELLED_BY_USER", false),
             EngineError::DeadlineExceeded => ("DEADLINE_EXCEEDED", true),
@@ -463,6 +467,15 @@ async fn drive_sse_run(ctx: SseRunContext, engine_request: EngineRequest) {
             EngineError::BudgetExceeded => ("BUDGET_EXCEEDED", false),
             EngineError::PolicyDenied => ("POLICY_DENIED", false),
         };
+        if code != "CANCELLED_BY_USER" {
+            tracing::warn!(
+                run_id = %ctx.run_id,
+                error_code = code,
+                retryable,
+                error = %err,
+                "engine run ended with error"
+            );
+        }
         if code == "CANCELLED_BY_USER" {
             terminal_cancelled = Some("cancelled_by_user".to_owned());
         } else {

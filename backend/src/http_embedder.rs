@@ -21,6 +21,70 @@ use zeo_security::Redacted;
 
 const DEFAULT_BASE_BACKOFF_MS: u64 = 100;
 const MAX_BACKOFF_MS: u64 = 2_000;
+const MAX_CONNECT_TIMEOUT_SECS: u64 = 20;
+
+/// Safe, redacted classification of a `reqwest::Error` (never leaks URLs or API keys).
+pub(crate) fn classify_reqwest_error(
+    service: &str,
+    err: &reqwest::Error,
+) -> (&'static str, String) {
+    let is_connect = err.is_connect();
+    let is_timeout = err.is_timeout();
+    let (kind, summary) = if is_connect && is_timeout {
+        (
+            "connect_timeout",
+            format!("slow network connection: {service} connect timed out"),
+        )
+    } else if is_connect {
+        (
+            "connect",
+            format!("slow network connection: {service} connect failed"),
+        )
+    } else if is_timeout {
+        (
+            "timeout",
+            format!("slow network connection: {service} request timed out"),
+        )
+    } else {
+        (
+            "request",
+            format!("slow network connection: {service} endpoint unreachable"),
+        )
+    };
+    (kind, summary)
+}
+
+/// Safe non-secret source error hint (drops URLs or bearer tokens).
+pub(crate) fn safe_error_hint(err: &reqwest::Error) -> String {
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(err);
+    let mut last_msg = String::new();
+    while let Some(src) = cur {
+        let msg = src.to_string();
+        if !msg.is_empty() {
+            last_msg = msg;
+        }
+        cur = src.source();
+    }
+    let lower = last_msg.to_ascii_lowercase();
+    if last_msg.is_empty()
+        || lower.contains("http://")
+        || lower.contains("https://")
+        || lower.contains("bearer")
+    {
+        return "none".to_owned();
+    }
+    last_msg.chars().take(120).collect()
+}
+
+/// True when an error reason represents a transient slow/unreachable network condition.
+#[must_use]
+pub(crate) fn is_slow_network_reason(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    lower.contains("slow network")
+        || lower.contains("timed out")
+        || lower.contains("unreachable")
+        || lower.contains("connect failed")
+}
 
 /// Configuration for `HttpEmbedder`.
 #[derive(Clone)]
@@ -132,7 +196,11 @@ impl HttpEmbedder {
 
         let client = Client::builder()
             .timeout(config.timeout)
-            .connect_timeout(config.timeout.min(Duration::from_secs(5)))
+            .connect_timeout(
+                config
+                    .timeout
+                    .min(Duration::from_secs(MAX_CONNECT_TIMEOUT_SECS)),
+            )
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|err| EmbeddingError::Unavailable {
@@ -178,11 +246,18 @@ impl HttpEmbedder {
             let resp = match req.send().await {
                 Ok(r) => r,
                 Err(err) => {
-                    let msg = if err.is_timeout() {
-                        "embedding request timed out".to_owned()
-                    } else {
-                        "embedding endpoint unreachable".to_owned()
-                    };
+                    let (kind, msg) = classify_reqwest_error("embedding", &err);
+                    let hint = safe_error_hint(&err);
+                    tracing::warn!(
+                        attempt = attempt + 1,
+                        max_attempts,
+                        kind,
+                        is_connect = err.is_connect(),
+                        is_timeout = err.is_timeout(),
+                        hint = %hint,
+                        reason = %msg,
+                        "embedding HTTP request failed"
+                    );
                     let e = EmbeddingError::Unavailable { reason: msg };
                     last_err = Some(e);
                     if attempt + 1 < max_attempts {
@@ -320,5 +395,26 @@ impl Embedder for HttpEmbedder {
             validate_embedding_query(self.config.dimensions, &vec)?;
             Ok(vec)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_slow_network_reason;
+
+    #[test]
+    fn detects_slow_network_and_timeout_reasons_only() {
+        assert!(is_slow_network_reason(
+            "slow network connection: embedding connect timed out"
+        ));
+        assert!(is_slow_network_reason("embedding request timed out"));
+        assert!(is_slow_network_reason("chat provider unreachable"));
+        assert!(is_slow_network_reason("embedding connect failed"));
+        assert!(!is_slow_network_reason(
+            "embedding endpoint returned HTTP 400"
+        ));
+        assert!(!is_slow_network_reason(
+            "embedding endpoint returned HTTP 401"
+        ));
     }
 }
