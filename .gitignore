@@ -18,5 +18,9 @@
 .DS_Store
 Thumbs.db
 
-# Local design guide (kept local only)
+# Local design guide & roadmap (kept local only)
 Agent.md
+ExcelIntelligence.md
+
+# Local frontend tests (kept local only)
+frontend/tests/
