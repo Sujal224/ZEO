@@ -4,14 +4,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 
 use calamine::{Data, Reader, Xlsx, open_workbook_from_rs};
-use rusqlite::types::Value as SqlValue;
-use rusqlite::{Connection, params_from_iter};
 
+use crate::analytics::workbook::snapshot::build_workbook_snapshot_sqlite;
+use crate::analytics::workbook::xlsx_inspect::inspect_xlsx_package;
 use crate::analytics::{
     AnalyticsError, AnalyticsLimits, ColumnType, DatasetColumnSchema, DatasetSheetSchema,
     ImportedSheet, SnapshotCell,
 };
-use crate::util::{format_unix_secs, sha256_hex};
+use crate::util::format_unix_secs;
+
+/// Complete workbook import metadata and populated visible sheets.
+#[derive(Debug, Clone)]
+pub struct ImportedWorkbook {
+    pub source_kind: String,
+    pub date_system: String,
+    pub hidden_sheet_count: u32,
+    pub warnings: Vec<String>,
+    pub sheets: Vec<ImportedSheet>,
+}
 
 /// Sealed read-only SQLite snapshot payload ready for `BlobStore` persistence.
 #[derive(Debug, Clone)]
@@ -26,6 +36,14 @@ pub fn import_csv(
     bytes: &[u8],
     limits: &AnalyticsLimits,
 ) -> Result<Vec<ImportedSheet>, AnalyticsError> {
+    import_workbook_csv(bytes, limits).map(|wb| wb.sheets)
+}
+
+/// Import a rectangular UTF-8 CSV file with workbook-level discovery metadata.
+pub fn import_workbook_csv(
+    bytes: &[u8],
+    limits: &AnalyticsLimits,
+) -> Result<ImportedWorkbook, AnalyticsError> {
     if bytes.is_empty() {
         return Err(AnalyticsError::MalformedSpreadsheet {
             reason: "CSV file is empty".to_owned(),
@@ -89,8 +107,22 @@ pub fn import_csv(
         });
     }
 
-    let sheet = build_imported_sheet("s1", "CSV", raw_rows, max_cols, &BTreeSet::new(), "iso8601")?;
-    Ok(vec![sheet])
+    let sheet = build_imported_sheet(
+        "s1",
+        "CSV",
+        raw_rows,
+        max_cols,
+        &BTreeSet::new(),
+        "iso8601",
+        false,
+    )?;
+    Ok(ImportedWorkbook {
+        source_kind: "csv".to_owned(),
+        date_system: "iso8601".to_owned(),
+        hidden_sheet_count: 0,
+        warnings: Vec::new(),
+        sheets: vec![sheet],
+    })
 }
 
 /// Import visible sheets from an XLSX workbook (macros/links never executed).
@@ -98,11 +130,24 @@ pub fn import_xlsx(
     bytes: &[u8],
     limits: &AnalyticsLimits,
 ) -> Result<Vec<ImportedSheet>, AnalyticsError> {
+    import_workbook_xlsx(bytes, limits).map(|wb| wb.sheets)
+}
+
+/// Import all populated visible sheets from an XLSX workbook with package inspection,
+/// Excel 1900/1904 date-system detection, hidden-sheet exclusion, and safety checks.
+pub fn import_workbook_xlsx(
+    bytes: &[u8],
+    limits: &AnalyticsLimits,
+) -> Result<ImportedWorkbook, AnalyticsError> {
     if !bytes.starts_with(b"PK\x03\x04") {
         return Err(AnalyticsError::MalformedSpreadsheet {
             reason: "XLSX ZIP header missing".to_owned(),
         });
     }
+
+    let inspection = inspect_xlsx_package(bytes, limits)?;
+    let date_system = inspection.date_system();
+    let is_1904 = inspection.is_1904;
 
     let mut workbook: Xlsx<_> = open_workbook_from_rs(Cursor::new(bytes)).map_err(|_| {
         AnalyticsError::MalformedSpreadsheet {
@@ -129,9 +174,13 @@ pub fn import_xlsx(
     }
 
     let mut sheets = Vec::with_capacity(visible_names.len());
+    let mut workbook_warnings = Vec::new();
+    if inspection.hidden_sheet_count > 0 {
+        workbook_warnings.push("HIDDEN_SHEETS_EXCLUDED".to_owned());
+    }
     let mut total_cells = 0usize;
 
-    for (sheet_idx, sheet_name) in visible_names.iter().enumerate() {
+    for sheet_name in &visible_names {
         let range = workbook.worksheet_range(sheet_name).map_err(|_| {
             AnalyticsError::MalformedSpreadsheet {
                 reason: "failed reading XLSX worksheet range".to_owned(),
@@ -139,6 +188,9 @@ pub fn import_xlsx(
         })?;
         let (row_count, col_count) = range.get_size();
         if row_count == 0 || col_count == 0 {
+            if !workbook_warnings.iter().any(|w| w == "EMPTY_SHEET_SKIPPED") {
+                workbook_warnings.push("EMPTY_SHEET_SKIPPED".to_owned());
+            }
             continue;
         }
         if row_count > limits.max_rows_per_sheet.saturating_add(1) {
@@ -210,14 +262,15 @@ pub fn import_xlsx(
             raw_rows.push((excel_row, row_cells));
         }
 
-        let sheet_id = format!("s{}", sheet_idx + 1);
+        let sheet_id = format!("s{}", sheets.len() + 1);
         let sheet = build_imported_sheet(
             &sheet_id,
             sheet_name,
             raw_rows,
             col_count,
             &formula_cols,
-            "excel-1900",
+            date_system,
+            is_1904,
         )?;
         sheets.push(sheet);
     }
@@ -228,7 +281,13 @@ pub fn import_xlsx(
         });
     }
 
-    Ok(sheets)
+    Ok(ImportedWorkbook {
+        source_kind: "xlsx".to_owned(),
+        date_system: date_system.to_owned(),
+        hidden_sheet_count: inspection.hidden_sheet_count,
+        warnings: workbook_warnings,
+        sheets,
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -248,6 +307,7 @@ fn build_imported_sheet(
     col_count: usize,
     formula_cols: &BTreeSet<usize>,
     date_system: &str,
+    is_1904: bool,
 ) -> Result<ImportedSheet, AnalyticsError> {
     if raw_rows.is_empty() {
         return Err(AnalyticsError::MalformedSpreadsheet {
@@ -411,7 +471,7 @@ fn build_imported_sheet(
                     saw_subtotal = true;
                 }
             }
-            out_cells.push(coerce_cell(raw, *col_type));
+            out_cells.push(coerce_cell(raw, *col_type, is_1904));
         }
         typed_rows.push((row_num, out_cells));
     }
@@ -442,11 +502,11 @@ fn build_imported_sheet(
     })
 }
 
-fn coerce_cell(raw: &RawCell, col_type: ColumnType) -> SnapshotCell {
+fn coerce_cell(raw: &RawCell, col_type: ColumnType, is_1904: bool) -> SnapshotCell {
     match (raw, col_type) {
         (RawCell::Empty, _) => SnapshotCell::Null,
         (RawCell::ExcelDate(serial), ColumnType::Date) => {
-            SnapshotCell::Text(excel_serial_to_iso_date(*serial))
+            SnapshotCell::Text(excel_serial_to_iso_date(*serial, is_1904))
         }
         (RawCell::Int(i), ColumnType::IntegerMinorUnits | ColumnType::Integer) => {
             SnapshotCell::Integer(*i)
@@ -485,7 +545,7 @@ fn coerce_cell(raw: &RawCell, col_type: ColumnType) -> SnapshotCell {
             SnapshotCell::Text(b.to_string())
         }
         (RawCell::ExcelDate(serial), ColumnType::String) => {
-            SnapshotCell::Text(excel_serial_to_iso_date(*serial))
+            SnapshotCell::Text(excel_serial_to_iso_date(*serial, is_1904))
         }
         _ => SnapshotCell::Null,
     }
@@ -528,12 +588,14 @@ fn detect_currency_symbol(s: &str) -> Option<&'static str> {
     }
 }
 
-/// Convert Excel 1900 date serial number to `YYYY-MM-DD`.
-fn excel_serial_to_iso_date(serial: f64) -> String {
+/// Convert Excel 1900 or 1904 date serial number to `YYYY-MM-DD`.
+fn excel_serial_to_iso_date(serial: f64, is_1904: bool) -> String {
     #[allow(clippy::cast_possible_truncation)]
     let whole_days = serial.floor() as i64;
-    // Excel 1900 system epoch offset to Unix 1970-01-01 (accounting for 1900 leap bug).
-    let unix_days = whole_days - 25_569;
+    // Excel 1900 epoch offset (accounting for phantom 1900-02-29): 25,569 days to 1970-01-01.
+    // Excel 1904 epoch offset (1904-01-01): 24,107 days to 1970-01-01.
+    let epoch_offset = if is_1904 { 24_107 } else { 25_569 };
+    let unix_days = whole_days - epoch_offset;
     let unix_secs = unix_days.max(0).saturating_mul(86_400);
     let iso = format_unix_secs(u64::try_from(unix_secs).unwrap_or(0));
     iso.get(..10).unwrap_or(&iso).to_owned()
@@ -550,121 +612,9 @@ fn excel_col_label(col_count: usize) -> String {
     chars.into_iter().rev().collect()
 }
 
-/// Build an immutable, self-contained SQLite snapshot file containing table `s1` (or `sheet_id`).
+/// Build an immutable, verified SQLite snapshot file containing a single sheet table.
 pub async fn build_snapshot_sqlite(
     sheet: &ImportedSheet,
 ) -> Result<SealedSnapshot, AnalyticsError> {
-    let tmp_path =
-        std::env::temp_dir().join(format!("zeo-snap-{}.db", uuid::Uuid::new_v4().simple()));
-
-    let result = write_snapshot_file(&tmp_path, sheet).await;
-    let read_res = match result {
-        Ok(()) => tokio::fs::read(&tmp_path)
-            .await
-            .map_err(|_| AnalyticsError::ExecutionFailed {
-                reason: "failed to read sealed snapshot bytes".to_owned(),
-            }),
-        Err(err) => Err(err),
-    };
-
-    let _ = tokio::fs::remove_file(&tmp_path).await;
-    let _ = tokio::fs::remove_file(format!("{}-wal", tmp_path.display())).await;
-    let _ = tokio::fs::remove_file(format!("{}-shm", tmp_path.display())).await;
-
-    let sqlite_bytes = read_res?;
-    let digest = sha256_hex(&sqlite_bytes);
-    let size_bytes = u64::try_from(sqlite_bytes.len()).unwrap_or(0);
-
-    Ok(SealedSnapshot {
-        sqlite_bytes,
-        sha256_hex: digest,
-        size_bytes,
-    })
-}
-
-async fn write_snapshot_file(
-    path: &std::path::Path,
-    sheet: &ImportedSheet,
-) -> Result<(), AnalyticsError> {
-    let owned_path = path.to_path_buf();
-    let owned_sheet = sheet.clone();
-    tokio::task::spawn_blocking(move || write_snapshot_file_blocking(&owned_path, &owned_sheet))
-        .await
-        .map_err(|_| AnalyticsError::ExecutionFailed {
-            reason: "snapshot writer task panicked".to_owned(),
-        })?
-}
-
-fn write_snapshot_file_blocking(
-    path: &std::path::Path,
-    sheet: &ImportedSheet,
-) -> Result<(), AnalyticsError> {
-    let mut conn = Connection::open(path).map_err(|_| AnalyticsError::ExecutionFailed {
-        reason: "failed to create snapshot SQLite database".to_owned(),
-    })?;
-
-    let mut col_defs = vec!["_row_num INTEGER NOT NULL PRIMARY KEY".to_owned()];
-    let mut col_names = vec!["_row_num".to_owned()];
-    for col in &sheet.schema.columns {
-        col_defs.push(format!("{} {}", col.id, col.col_type.sqlite_type()));
-        col_names.push(col.id.clone());
-    }
-
-    let create_sql = format!(
-        "CREATE TABLE {} ({})",
-        sheet.schema.sheet_id,
-        col_defs.join(", ")
-    );
-    conn.execute(&create_sql, [])
-        .map_err(|_| AnalyticsError::ExecutionFailed {
-            reason: "failed to create snapshot table".to_owned(),
-        })?;
-
-    let placeholders: Vec<&str> = std::iter::repeat_n("?", col_names.len()).collect();
-    let insert_sql = format!(
-        "INSERT INTO {} ({}) VALUES ({})",
-        sheet.schema.sheet_id,
-        col_names.join(", "),
-        placeholders.join(", ")
-    );
-
-    let tx = conn
-        .transaction()
-        .map_err(|_| AnalyticsError::ExecutionFailed {
-            reason: "failed to begin snapshot transaction".to_owned(),
-        })?;
-
-    {
-        let mut stmt = tx
-            .prepare(&insert_sql)
-            .map_err(|_| AnalyticsError::ExecutionFailed {
-                reason: "failed to prepare snapshot insert".to_owned(),
-            })?;
-
-        for (row_num, cells) in &sheet.rows {
-            let mut params = Vec::with_capacity(cells.len() + 1);
-            params.push(SqlValue::Integer(*row_num));
-            for cell in cells {
-                let val = match cell {
-                    SnapshotCell::Null => SqlValue::Null,
-                    SnapshotCell::Integer(i) => SqlValue::Integer(*i),
-                    SnapshotCell::Decimal(f) => SqlValue::Real(*f),
-                    SnapshotCell::Text(s) => SqlValue::Text(s.clone()),
-                    SnapshotCell::Boolean(b) => SqlValue::Integer(if *b { 1 } else { 0 }),
-                };
-                params.push(val);
-            }
-            stmt.execute(params_from_iter(params.iter())).map_err(|_| {
-                AnalyticsError::ExecutionFailed {
-                    reason: "failed to insert snapshot row".to_owned(),
-                }
-            })?;
-        }
-    }
-
-    tx.commit().map_err(|_| AnalyticsError::ExecutionFailed {
-        reason: "failed to commit snapshot transaction".to_owned(),
-    })?;
-
-    Ok(())
+    build_workbook_snapshot_sqlite(std::slice::from_ref(sheet)).await
 }

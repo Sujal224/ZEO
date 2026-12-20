@@ -1,0 +1,12 @@
+//! Multi-sheet workbook schema, manifest construction, snapshot sealing, and sheet selection.
+
+mod manifest;
+pub mod snapshot;
+pub(crate) mod xlsx_inspect;
+
+pub use manifest::{
+    LEGACY_SNAPSHOT_FORMAT, SheetCandidate, SheetSelection, WORKBOOK_SCHEMA_VERSION,
+    WORKBOOK_SNAPSHOT_FORMAT, WorkbookSchema, WorksheetSchema, build_workbook_schema,
+    resolve_visible_sheet,
+};
+pub use snapshot::{build_workbook_snapshot_sqlite, verify_workbook_snapshot};
