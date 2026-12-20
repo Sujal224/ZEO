@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::analytics::finance::tvm;
+use crate::analytics::finance::{DatedCashFlow, investments, tvm};
 use crate::analytics::formula::ast::{
     CellCoord, FormulaBinaryOp, FormulaExpression, FormulaUnaryOp, RangeRef,
 };
@@ -306,6 +306,34 @@ impl EvalContext<'_> {
                     .ok_or_else(|| EvalError::Eval("IRR did not converge".to_owned()))?;
                 Ok(EvalValue::Number(out))
             }
+            "XNPV" => {
+                if args.len() != 3 {
+                    return Err(EvalError::Eval(
+                        "XNPV requires rate, values, and dates".to_owned(),
+                    ));
+                }
+                let rate = to_number(&self.eval(&args[0])?)?;
+                let dated = self.collect_dated_cash_flows(&args[1], &args[2])?;
+                let out = investments::xnpv(rate, &dated)
+                    .map_err(|err| EvalError::Eval(err.to_string()))?;
+                Ok(EvalValue::Number(out))
+            }
+            "XIRR" => {
+                if !(2..=3).contains(&args.len()) {
+                    return Err(EvalError::Eval(
+                        "XIRR requires values, dates, and optional guess".to_owned(),
+                    ));
+                }
+                let dated = self.collect_dated_cash_flows(&args[0], &args[1])?;
+                let guess = if args.len() == 3 {
+                    to_number(&self.eval(&args[2])?)?
+                } else {
+                    0.1
+                };
+                let out = investments::xirr(&dated, guess)
+                    .map_err(|err| EvalError::Eval(err.to_string()))?;
+                Ok(EvalValue::Number(out))
+            }
             "PV" => {
                 if !(3..=5).contains(&args.len()) {
                     return Err(EvalError::Eval("PV requires 3 to 5 arguments".to_owned()));
@@ -427,6 +455,34 @@ impl EvalContext<'_> {
             .map(|c| self.grid.get(&c).cloned().unwrap_or(EvalValue::Empty))
             .collect();
         Ok((rows, cols, vals))
+    }
+
+    fn collect_dated_cash_flows(
+        &self,
+        values_expr: &FormulaExpression,
+        dates_expr: &FormulaExpression,
+    ) -> Result<Vec<DatedCashFlow>, EvalError> {
+        let vals = self.flatten_arg(values_expr)?;
+        let dates = self.flatten_arg(dates_expr)?;
+        if vals.len() != dates.len() {
+            return Err(EvalError::Eval(
+                "XNPV/XIRR values and dates ranges must have equal length".to_owned(),
+            ));
+        }
+        let mut out = Vec::with_capacity(vals.len());
+        for (v, d) in vals.iter().zip(dates.iter()) {
+            if matches!(v, EvalValue::Empty) && matches!(d, EvalValue::Empty) {
+                continue;
+            }
+            let amount = to_number(v)?;
+            let (y, m, day) = eval_value_to_ymd(d, self.is_1904)
+                .ok_or_else(|| EvalError::Eval("#VALUE! invalid date in XNPV/XIRR".to_owned()))?;
+            out.push(DatedCashFlow {
+                date: format!("{y:04}-{m:02}-{day:02}"),
+                amount,
+            });
+        }
+        Ok(out)
     }
 
     fn collect_numeric_args(&self, args: &[FormulaExpression]) -> Result<Vec<f64>, EvalError> {

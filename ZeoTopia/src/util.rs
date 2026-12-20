@@ -1,12 +1,6 @@
-//! Dependency-free shared helpers for the ZEO intelligence engine.
+//! Shared helpers for the ZEO intelligence engine (`ZeoTopia`).
 
-use sha2::{Digest, Sha256};
-
-/// Compute lowercase hex SHA-256 digest of arbitrary bytes.
-#[must_use]
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
+pub use zeo_security::crypto::sha256_hex;
 
 /// Convert Unix epoch seconds to RFC-3339 / ISO-8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`).
 ///
