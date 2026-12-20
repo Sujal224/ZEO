@@ -21,6 +21,7 @@ pub mod error;
 pub mod ingestion;
 pub mod port;
 pub mod rag;
+pub mod retrieval;
 pub mod types;
 pub mod util;
 
@@ -42,9 +43,17 @@ pub use ingestion::{
 };
 pub use port::{EngineHealth, EnginePort, UnavailableEngine};
 pub use rag::{
-    EvidenceRetriever, GROUNDED_SYSTEM_PROMPT, GroundedContext, NO_EVIDENCE_ABSTENTION_TEXT,
-    RagConfig, RetrievalError, RetrievalScope, RetrievedEvidence, SelectedSource,
-    assemble_grounded_context, build_grounded_messages, estimate_tokens,
+    AssemblyOptions, CoverageBatch, EvidenceRetriever, GROUNDED_SYSTEM_PROMPT, GroundedContext,
+    IndexedEvidence, NO_EVIDENCE_ABSTENTION_TEXT, RagConfig, RetrievalError, RetrievalScope,
+    RetrievedEvidence, SelectedSource, assemble_grounded_context,
+    assemble_grounded_context_indexed, build_grounded_messages, estimate_tokens,
+    is_authorized_evidence,
+};
+pub use retrieval::{
+    RetrievalPlan, RetrievalStrategy, bm25_search, classify_query_strategy,
+    collect_local_neighbors, compute_missing_neighbors, order_neighbors_by_seed_priority,
+    plan_retrieval, reciprocal_rank_fusion, select_coverage_and_hybrid, stratified_sample_chunks,
+    tokenize_lexical,
 };
 pub use types::{
     EngineEventPayload, EngineMode, EngineRequest, EngineStreamEvent, ExecutionBudget,
