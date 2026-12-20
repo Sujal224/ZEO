@@ -652,6 +652,8 @@ impl EnginePort for RagEngine {
                                     source_ref: src.source_ref.clone(),
                                     source_id: src.source_id.clone(),
                                     revision: src.revision,
+                                    chunk_id: src.chunk_id.clone(),
+                                    qdrant_point_id: src.qdrant_point_id.clone(),
                                     page: src.page,
                                     label: src.label.clone(),
                                     locator: src.locator.clone(),

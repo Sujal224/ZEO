@@ -145,9 +145,16 @@ pub enum EngineEventPayload {
         source_ref: String,
         source_id: String,
         revision: u32,
+        #[serde(skip)]
+        chunk_id: String,
+        #[serde(skip)]
+        qdrant_point_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
         page: Option<u32>,
         label: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
         locator: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         excerpt: Option<String>,
     },
     #[serde(rename = "text.delta")]
