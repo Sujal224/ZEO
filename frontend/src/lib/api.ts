@@ -1,6 +1,13 @@
 import { z } from "zod";
 import { consumeSseStream, type SseParseCallbacks } from "./sse";
-import { CitationRefSchema, TablePayloadSchema, ChartSpecSchema } from "./schemas";
+import {
+  CitationRefSchema,
+  TablePayloadSchema,
+  ChartSpecSchema,
+  SheetRelationshipSchema,
+  FinancialMetricSchema,
+  SensitivityTableSchema,
+} from "./schemas";
 import type { ModelAlias, OutputType, ZeoMode } from "./schemas";
 
 // Keep CSRF token strictly in memory — never persist tokens in localStorage or sessionStorage.
@@ -140,9 +147,19 @@ export const ApiDatasetSchemaViewSchema = z.object({
 });
 export type ApiDatasetSchemaView = z.infer<typeof ApiDatasetSchemaViewSchema>;
 
+export const DocumentWorkbookMetaSchema = z.object({
+  workbook_id: z.string().nullable().optional(),
+  snapshot_format: z.string().optional(),
+  hidden_sheet_count: z.number().int().nonnegative().default(0),
+});
+export type DocumentWorkbookMeta = z.infer<typeof DocumentWorkbookMetaSchema>;
+
 export const DocumentSchemaResponseSchema = z.object({
   document_id: z.string(),
+  workbook: DocumentWorkbookMetaSchema.nullable().optional(),
   sheets: z.array(ApiDatasetSchemaViewSchema),
+  relationships: z.array(SheetRelationshipSchema).optional().default([]),
+  warnings: z.array(z.string()).optional().default([]),
 });
 export type DocumentSchemaResponse = z.infer<typeof DocumentSchemaResponseSchema>;
 
@@ -300,10 +317,42 @@ export interface ChatDispatchInput {
   message: string;
   mode: ZeoMode;
   source_ids: string[];
+  sheet_ids?: string[];
   model: ModelAlias;
   allow_fallback: boolean;
   output: OutputType[];
 }
+
+export const FormulaApprovalResponseSchema = z.object({
+  approval_id: z.string(),
+  revision_id: z.string(),
+  plan_hash: z.string(),
+  approved_columns: z.array(z.string()),
+});
+export type FormulaApprovalResponse = z.infer<typeof FormulaApprovalResponseSchema>;
+
+export const AnalyticsFinanceResponseSchema = z.object({
+  summary: z.object({
+    result_id: z.string(),
+    title: z.string(),
+    metrics: z.array(FinancialMetricSchema),
+    explanation: z.string(),
+    provenance: z.object({
+      result_id: z.string(),
+      document_id: z.string(),
+      revision: z.number().int(),
+      sheet_id: z.string(),
+      currency: z.string().nullable().optional(),
+      time_window: z.string().nullable().optional(),
+      rows_matched: z.number().int(),
+      identities_verified: z.array(z.string()).default([]),
+      warnings: z.array(z.string()).default([]),
+      source_locator: z.string(),
+    }),
+  }),
+  sensitivity: SensitivityTableSchema.nullable().optional(),
+});
+export type AnalyticsFinanceResponse = z.infer<typeof AnalyticsFinanceResponseSchema>;
 
 export function friendlyErrorMessage(code: string, status?: number): string {
   switch (code) {
@@ -738,6 +787,52 @@ export async function runAnalyticsQuery(plan: AnalyticsQueryPlan): Promise<Analy
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(plan),
     schema: AnalyticsResultSchema,
+  });
+}
+
+export async function previewAnalyticsPlan(payload: {
+  dataset_id: string;
+  sheet_id: string;
+  revision: number;
+  question: string;
+  allow_model_plan?: boolean;
+}): Promise<Record<string, unknown>> {
+  return apiFetch("/api/v1/analytics/plan", {
+    method: "POST",
+    csrf: true,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    schema: z.record(z.string(), z.unknown()),
+  });
+}
+
+export async function approveAnalyticsFormulas(payload: {
+  plan: AnalyticsQueryPlan;
+  confirm_cached_formulas: boolean;
+}): Promise<FormulaApprovalResponse> {
+  return apiFetch("/api/v1/analytics/approvals", {
+    method: "POST",
+    csrf: true,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    schema: FormulaApprovalResponseSchema,
+  });
+}
+
+export async function runAnalyticsFinance(payload: {
+  dataset_id: string;
+  sheet_id: string;
+  revision: number;
+  assumptions?: Record<string, unknown>;
+  allow_cached_formulas?: boolean;
+  spec: Record<string, unknown>;
+}): Promise<AnalyticsFinanceResponse> {
+  return apiFetch("/api/v1/analytics/finance", {
+    method: "POST",
+    csrf: true,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    schema: AnalyticsFinanceResponseSchema,
   });
 }
 

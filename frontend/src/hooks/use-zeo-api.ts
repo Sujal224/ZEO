@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ApiError,
+  approveAnalyticsFormulas,
   createConversation,
   deleteDocument,
   fetchModels,
@@ -12,8 +13,10 @@ import {
   listConversations,
   listDeadLetterJobs,
   listDocuments,
+  previewAnalyticsPlan,
   reindexDocument,
   retryDeadLetterJob,
+  runAnalyticsFinance,
   uploadDocument,
 } from "@/lib/api";
 
@@ -168,5 +171,23 @@ export function useCreateConversationMutation() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: zeoKeys.conversations });
     },
+  });
+}
+
+export function usePreviewAnalyticsPlanMutation() {
+  return useMutation({
+    mutationFn: previewAnalyticsPlan,
+  });
+}
+
+export function useApproveAnalyticsFormulasMutation() {
+  return useMutation({
+    mutationFn: approveAnalyticsFormulas,
+  });
+}
+
+export function useRunAnalyticsFinanceMutation() {
+  return useMutation({
+    mutationFn: runAnalyticsFinance,
   });
 }
