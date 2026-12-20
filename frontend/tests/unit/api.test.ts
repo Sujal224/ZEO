@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   fetchSession,
+  friendlyErrorMessage,
   getCsrfToken,
   reindexDocument,
   setCsrfToken,
@@ -248,5 +249,12 @@ describe("API client contract", () => {
     const headers = reindexCall[1].headers as Record<string, string>;
     expect(headers["X-CSRF-Token"]).toBe("csrf_reindex");
     expect(headers["Idempotency-Key"]).toBe("idem_reindex_1");
+  });
+
+  it("maps slow network and timeout codes to clear user-facing messages", () => {
+    expect(friendlyErrorMessage("NETWORK_TIMEOUT")).toBe("Slow internet. Check your connection.");
+    expect(friendlyErrorMessage("DEADLINE_EXCEEDED")).toBe(
+      "Slow internet. Check your connection and try again."
+    );
   });
 });

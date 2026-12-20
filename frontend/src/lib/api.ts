@@ -342,8 +342,10 @@ export function friendlyErrorMessage(code: string, status?: number): string {
       return "Part of this response did not reference a specific source.";
     case "CONTEXT_TRUNCATED":
       return "Some lower-ranked passages were omitted to fit the response limit.";
+    case "NETWORK_TIMEOUT":
+      return "Slow internet. Check your connection.";
     case "DEADLINE_EXCEEDED":
-      return "The request took too long to finish. Please try again.";
+      return "Slow internet. Check your connection and try again.";
     case "OUTPUT_TRUNCATED":
       return "The response stopped before finishing. Try asking a more specific question.";
     case "RATE_LIMITED":
@@ -573,7 +575,7 @@ export async function waitForDocumentsReady(
     return { ok: true };
   }
 
-  const timeoutMs = options.timeoutMs ?? 60_000;
+  const timeoutMs = options.timeoutMs ?? 90_000;
   const pollIntervalMs = options.pollIntervalMs ?? 500;
   const fetchStatus = options.statusFetcher ?? getDocumentStatus;
   const deadline = Date.now() + timeoutMs;
