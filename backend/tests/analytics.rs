@@ -59,7 +59,7 @@ impl Drop for TempDirGuard {
 /// matching the exact acceptance fixture in `Agent.md` Section 10.
 fn build_sales_xlsx(include_formula_cell: bool) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let formula_row = if include_formula_cell {
-        r#"<row r="8"><c r="A8" t="inlineStr"><is><t>2026-06-15</t></is></c><c r="B8"><f>B4+B5</f><v>100000</v></c></row>"#
+        r#"<row r="8"><c r="A8" t="inlineStr"><is><t>2026-06-15</t></is></c><c r="B8"><f>SQRT(B4)</f><v>100000</v></c></row>"#
     } else {
         ""
     };

@@ -388,6 +388,35 @@ paths:
         "504":
           description: Optional schema-only planner timed out
 
+  /api/v1/analytics/approvals:
+    post:
+      summary: Record explicit owner consent bound to (revision_id, plan_hash) for eligible unsupported cached formulas
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plan, confirm_cached_formulas]
+              properties:
+                plan:
+                  $ref: "#/components/schemas/SingleSheetAnalyticsPlan"
+                confirm_cached_formulas:
+                  type: boolean
+      responses:
+        "200":
+          description: Approval persisted for (owner_id, revision_id, plan_hash)
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/CsrfFailed"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /api/v1/analytics/query:
     post:
       summary: Validate and execute a single-sheet AnalyticsPlan or cross-sheet WorkbookAnalysisPlan read-only against a sealed snapshot
@@ -425,8 +454,9 @@ paths:
         Use a named aggregate and optional grouping and calendar year.
         In mixed questions separate the calculation and document question with a semicolon.
         Unknown filters and ambiguous columns produce a clarification.
-        Streams workbook.resolved before spreadsheet citation, table and optional chart,
-        which share one result_id.
+        Streams workbook.resolved (and formula.warning when formula discrepancies,
+        blocked formulas, or cache-consent requirements exist) before spreadsheet
+        citation, table and optional chart, which share one result_id.
         Table includes columns (key, label, type, optional currency and minorUnitDigits),
         rows, truncated, rowsMatched, provenance and optional amountsCounted and
         totalMinorUnits. Integers outside the safe JavaScript range are decimal strings.

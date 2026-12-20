@@ -164,6 +164,8 @@ async fn sqlite_wal_pragmas_migrations_and_schema_tables_work()
         "usage_records",
         "results",
         "workbooks",
+        "formula_cells",
+        "formula_approvals",
     ];
     for table in expected {
         assert!(

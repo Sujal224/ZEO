@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
-use zeo_engine::analytics::compiler::{compile_plan, compile_workbook_plan};
+use zeo_engine::analytics::compiler::{
+    compile_plan, compile_workbook_plan, plan_approval_hash, workbook_plan_approval_hash,
+};
 use zeo_engine::analytics::executor::{
     execute_compiled_query_with_cancel, execute_workbook_query_with_cancel,
 };
@@ -75,6 +77,25 @@ pub(crate) async fn execute_plan(
             reason: other.to_string(),
         },
     })?;
+
+    // Enforce explicit revision+plan approval whenever unsupported cached formulas are used.
+    if compiled.requires_cache_consent {
+        let approval_hash = plan_approval_hash(&plan);
+        let approved = documents_repo::has_formula_approval(
+            db.pool(),
+            owner,
+            &snapshot.revision_id,
+            &approval_hash,
+        )
+        .await
+        .map_err(|err| AppError::Internal {
+            request_id: request_id.clone(),
+            reason: err.to_string(),
+        })?;
+        if !approved {
+            return Err(AppError::InvalidRequest { request_id });
+        }
+    }
 
     let snapshot_bytes = state
         .blobs
@@ -192,6 +213,38 @@ pub(crate) async fn execute_workbook_plan(
 
     let compiled = compile_workbook_plan(&plan, &schemas, &join_profiles, &limits)
         .map_err(|err| map_analytics_error(err, &request_id))?;
+
+    if plan.allow_cached_formulas {
+        let needs_consent = schemas.iter().any(|s| {
+            s.columns.iter().any(|c| {
+                matches!(
+                    c.formula_status,
+                    zeo_engine::analytics::FormulaColumnStatus::RequiresCacheConsent
+                ) || (c.has_formulas
+                    && matches!(
+                        c.formula_status,
+                        zeo_engine::analytics::FormulaColumnStatus::None
+                    ))
+            })
+        });
+        if needs_consent {
+            let approval_hash = workbook_plan_approval_hash(&plan);
+            let approved = documents_repo::has_formula_approval(
+                db.pool(),
+                owner,
+                &snapshot.revision_id,
+                &approval_hash,
+            )
+            .await
+            .map_err(|err| AppError::Internal {
+                request_id: request_id.clone(),
+                reason: err.to_string(),
+            })?;
+            if !approved {
+                return Err(AppError::InvalidRequest { request_id });
+            }
+        }
+    }
 
     execute_workbook_query_with_cancel(&snapshot_bytes, &plan, &compiled, &limits, cancel)
         .await
