@@ -38,3 +38,26 @@ export const TablePayloadSchema = z.object({
   totalMinorUnits: z.union([z.number().int(), z.string().regex(/^-?\d+$/)]).optional(),
 });
 export type TablePayload = z.infer<typeof TablePayloadSchema>;
+
+export const WorkbookSheetSummarySchema = z.object({
+  sheet_id: z.string(),
+  sheet_name: z.string(),
+  sheet_index: z.number().int().nonnegative(),
+  row_count: z.number().int().nonnegative(),
+});
+export type WorkbookSheetSummary = z.infer<typeof WorkbookSheetSummarySchema>;
+
+export const WorkbookResolvedEventSchema = z.object({
+  v: z.literal(1),
+  type: z.literal("workbook.resolved"),
+  run_id: z.string(),
+  document_id: z.string(),
+  revision: z.number().int().positive(),
+  workbook_id: z.string().nullable(),
+  snapshot_format: z.string(),
+  selected_sheet_ids: z.array(z.string()),
+  hidden_sheet_count: z.number().int().nonnegative(),
+  sheets: z.array(WorkbookSheetSummarySchema),
+  warnings: z.array(z.string()).default([]),
+});
+export type WorkbookResolvedEvent = z.infer<typeof WorkbookResolvedEventSchema>;
