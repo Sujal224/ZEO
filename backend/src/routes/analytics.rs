@@ -3,32 +3,57 @@
 use axum::Json;
 use axum::extract::{Extension, State};
 use http::HeaderMap;
-use zeo_engine::analytics::{AnalyticsPlan, AnalyticsResult};
+use serde::Deserialize;
+use serde_json::Value;
+use zeo_engine::analytics::{AnalyticsPlan, WorkbookAnalysisPlan};
 use zeo_security::RequestId;
 
-use crate::analytics::execute_plan;
+use crate::analytics::{execute_plan, execute_workbook_plan};
 use crate::auth::{authenticate_session, verify_csrf_and_origin};
 use crate::error::AppError;
 use crate::state::AppState;
 
+/// Backwards-compatible request body supporting single-sheet `AnalyticsPlan`
+/// and versioned cross-sheet `WorkbookAnalysisPlan`.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum AnalyticsQueryRequest {
+    Workbook(WorkbookAnalysisPlan),
+    SingleSheet(AnalyticsPlan),
+}
+
 /// `POST /api/v1/analytics/query` — validates and executes a typed analytics plan
-/// strictly read-only against an owner-authorized immutable dataset snapshot.
+/// (single-sheet or cross-sheet workbook) strictly read-only against an owner-authorized
+/// immutable snapshot.
 pub async fn run_analytics_query(
     State(state): State<AppState>,
     Extension(request_id): Extension<RequestId>,
     headers: HeaderMap,
-    Json(plan): Json<AnalyticsPlan>,
-) -> Result<Json<AnalyticsResult>, AppError> {
+    Json(request): Json<AnalyticsQueryRequest>,
+) -> Result<Json<Value>, AppError> {
     let session = authenticate_session(state.db.as_ref(), &headers, &request_id).await?;
     verify_csrf_and_origin(&state.config, &session, &headers, &request_id)?;
+    let cancel = tokio_util::sync::CancellationToken::new();
 
-    execute_plan(
-        &state,
-        session.owner_id,
-        request_id,
-        plan,
-        tokio_util::sync::CancellationToken::new(),
-    )
-    .await
-    .map(Json)
+    let value = match request {
+        AnalyticsQueryRequest::Workbook(plan) => {
+            let res =
+                execute_workbook_plan(&state, session.owner_id, request_id.clone(), plan, cancel)
+                    .await?;
+            serde_json::to_value(res).map_err(|err| AppError::Internal {
+                request_id,
+                reason: err.to_string(),
+            })?
+        }
+        AnalyticsQueryRequest::SingleSheet(plan) => {
+            let res =
+                execute_plan(&state, session.owner_id, request_id.clone(), plan, cancel).await?;
+            serde_json::to_value(res).map_err(|err| AppError::Internal {
+                request_id,
+                reason: err.to_string(),
+            })?
+        }
+    };
+
+    Ok(Json(value))
 }
