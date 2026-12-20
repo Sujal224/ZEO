@@ -76,3 +76,61 @@ export const FormulaWarningEventSchema = z.object({
   warnings: z.array(z.string()).default([]),
 });
 export type FormulaWarningEvent = z.infer<typeof FormulaWarningEventSchema>;
+
+export const FinancialMetricValueSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("money"),
+    minor_units: z.union([z.number().int(), z.string().regex(/^-?\d+$/)]),
+    currency: z.string(),
+    minor_unit_digits: z.number().int().min(0).max(6),
+    formatted: z.string(),
+  }),
+  z.object({
+    kind: z.literal("percentage"),
+    ratio: z.number(),
+    formatted: z.string(),
+  }),
+  z.object({
+    kind: z.literal("ratio"),
+    value: z.number(),
+    formatted: z.string(),
+  }),
+  z.object({
+    kind: z.literal("quantity"),
+    value: z.number(),
+    unit: z.string(),
+    formatted: z.string(),
+  }),
+  z.object({
+    kind: z.literal("undefined"),
+    reason: z.string(),
+  }),
+]);
+export type FinancialMetricValue = z.infer<typeof FinancialMetricValueSchema>;
+
+export const FinancialMetricSchema = z.object({
+  kind: z.string(),
+  label: z.string(),
+  value: FinancialMetricValueSchema,
+  formula_note: z.string(),
+  period: z.string().optional(),
+  favorable: z.boolean().optional(),
+  verified: z.boolean(),
+});
+export type FinancialMetric = z.infer<typeof FinancialMetricSchema>;
+
+export const FinancialSummaryEventSchema = z.object({
+  v: z.literal(1),
+  type: z.literal("financial.summary"),
+  run_id: z.string(),
+  result_id: z.string(),
+  document_id: z.string(),
+  revision: z.number().int().positive(),
+  sheet_id: z.string(),
+  title: z.string(),
+  metrics: z.array(FinancialMetricSchema),
+  explanation: z.string(),
+  identities_verified: z.array(z.string()).default([]),
+  warnings: z.array(z.string()).default([]),
+});
+export type FinancialSummaryEvent = z.infer<typeof FinancialSummaryEventSchema>;
