@@ -205,8 +205,10 @@ export const ApiMessageRecordSchema = z.object({
   hidden_reason: z.string().nullable(),
   citations: z.array(CitationRefSchema).default([]),
   reports: z.array(z.object({
-    table: TablePayloadSchema,
-    chart: z.object({ result_id: z.string(), spec: ChartSpecSchema }).nullable(),
+    table: TablePayloadSchema.optional(),
+    chart: z.object({ result_id: z.string(), spec: ChartSpecSchema }).nullable().optional(),
+    financial_summary: z.record(z.string(), z.unknown()).optional(),
+    sensitivity: SensitivityTableSchema.nullable().optional(),
   })).default([]),
   created_at: z.string(),
 });
@@ -794,7 +796,10 @@ export async function previewAnalyticsPlan(payload: {
   dataset_id: string;
   sheet_id: string;
   revision: number;
-  question: string;
+  message?: string;
+  question?: string;
+  conversation_id?: string;
+  previous_plan_id?: string;
   allow_model_plan?: boolean;
 }): Promise<Record<string, unknown>> {
   return apiFetch("/api/v1/analytics/plan", {

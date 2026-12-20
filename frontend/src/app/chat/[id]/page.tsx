@@ -146,8 +146,9 @@ function ChatPageInner({
           status: m.status,
           runId: m.run_id ?? undefined,
           citations: m.citations,
-          tables: m.reports.map((r) => r.table),
-          charts: m.reports.flatMap((r) => r.chart ? [r.chart] : []),
+          tables: m.reports.flatMap((r) => (r.table ? [r.table] : [])),
+          charts: m.reports.flatMap((r) => (r.chart ? [r.chart] : [])),
+          sensitivityTables: m.reports.flatMap((r) => (r.sensitivity ? [r.sensitivity] : [])),
           warnings: m.hidden_reason
             ? [{ code: "SOURCE_DELETED", message: "Underlying source was removed." }]
             : [],
