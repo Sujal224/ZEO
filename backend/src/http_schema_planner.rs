@@ -465,6 +465,8 @@ mod tests {
                 null_count: 0,
                 has_formulas: false,
                 formula_status: FormulaColumnStatus::None,
+                precision: zeo_engine::analytics::PrecisionStatus::Exact,
+                exact_scale: Some(2),
                 notes: Some("SECRET_ROW_SAMPLE_42".to_owned()),
             }],
         }

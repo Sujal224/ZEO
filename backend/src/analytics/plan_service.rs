@@ -12,9 +12,9 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use zeo_engine::analytics::compiler::compile_plan;
 use zeo_engine::analytics::planner::{
-    PlanningError, PlanningOutcome, PlanningSource, ValidatedCompositePlan,
-    build_schema_only_request, parse_iso_date, plan_analytics_request, validate_composite_plan,
-    validate_proposed_plan,
+    CompositeRejection, PlanningError, PlanningOutcome, PlanningSource, ValidatedCompositePlan,
+    build_schema_only_request, parse_iso_date, plan_analytics_request,
+    validate_composite_plan_detailed, validate_proposed_plan,
 };
 use zeo_engine::analytics::{AnalyticsLimits, AnalyticsPlan, DatasetSheetSchema};
 use zeo_security::{OwnerId, RequestId};
@@ -61,7 +61,7 @@ pub(crate) enum CompositePlanOutcome {
     Unavailable,
     Timeout,
     InvalidOutput,
-    ValidationFailed,
+    ValidationFailed(CompositeRejection),
     Cancelled,
 }
 
@@ -123,7 +123,7 @@ pub(crate) async fn propose_and_validate_composite_plan(
         }
     };
 
-    match validate_composite_plan(
+    match validate_composite_plan_detailed(
         &proposed,
         input.dataset_id,
         input.revision,
@@ -131,16 +131,17 @@ pub(crate) async fn propose_and_validate_composite_plan(
         input.limits,
     ) {
         Ok(validated) => CompositePlanOutcome::Planned(validated),
-        Err(err) => {
+        Err(rejection) => {
             tracing::warn!(
                 dataset_id = input.dataset_id,
                 revision = input.revision,
                 sheet_id = %input.schema.sheet_id,
-                error_code = err.error_code(),
-                error = %err,
+                rejection_kind = ?rejection.kind,
+                omitted_count = rejection.omitted.len(),
+                first_reason = rejection.reasons.first().map(String::as_str).unwrap_or("none"),
                 "schema-only composite model plan rejected by safety validator"
             );
-            CompositePlanOutcome::ValidationFailed
+            CompositePlanOutcome::ValidationFailed(rejection)
         }
     }
 }
