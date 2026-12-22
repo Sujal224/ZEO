@@ -435,19 +435,41 @@ impl ExactRational {
         self.checked_mul(inv)
     }
 
-    /// Exact comparison via sign check then reduced cross-products.
+    /// Exact overflow-resistant comparison using sign, Euclidean quotient, and
+    /// GCD-cancelled remainders (never falls back to `f64`).
     pub fn checked_cmp(self, other: Self) -> Result<Ordering, ValueError> {
         match self.num.cmp(&0).cmp(&other.num.cmp(&0)) {
             Ordering::Equal => {
-                let lhs = self
-                    .num
-                    .checked_mul(other.den)
-                    .ok_or(ValueError::Overflow)?;
-                let rhs = other
-                    .num
-                    .checked_mul(self.den)
-                    .ok_or(ValueError::Overflow)?;
-                Ok(lhs.cmp(&rhs))
+                if self.num == 0 {
+                    return Ok(Ordering::Equal);
+                }
+                let neg = self.num < 0;
+                let a_n = self.num.unsigned_abs();
+                let a_d = self.den.unsigned_abs();
+                let b_n = other.num.unsigned_abs();
+                let b_d = other.den.unsigned_abs();
+
+                let mag_ord = match (a_n / a_d).cmp(&(b_n / b_d)) {
+                    Ordering::Equal => {
+                        let a_r = a_n % a_d;
+                        let b_r = b_n % b_d;
+                        if a_r == 0 || b_r == 0 {
+                            a_r.cmp(&b_r)
+                        } else {
+                            let gr = gcd_u128(a_r, b_r);
+                            let gd = gcd_u128(a_d, b_d);
+                            let lhs = (a_r / gr)
+                                .checked_mul(b_d / gd)
+                                .ok_or(ValueError::Overflow)?;
+                            let rhs = (b_r / gr)
+                                .checked_mul(a_d / gd)
+                                .ok_or(ValueError::Overflow)?;
+                            lhs.cmp(&rhs)
+                        }
+                    }
+                    ord => ord,
+                };
+                Ok(if neg { mag_ord.reverse() } else { mag_ord })
             }
             ord => Ok(ord),
         }

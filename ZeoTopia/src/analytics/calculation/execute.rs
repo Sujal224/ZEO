@@ -212,21 +212,12 @@ fn run_graph_blocking(
 
                 // Build unique lookup hash map on right side — rejects 1:N / M:N fan-out!
                 let mut right_index: BTreeMap<Vec<ScalarKey>, &GraphRow> = BTreeMap::new();
+                let mut saw_null_right_key = false;
                 for (idx, rrow) in right.rows.iter().enumerate() {
                     check_loop_bounds(idx, graph.limits.poll_cancel_interval, deadline, &cancel)?;
-                    let rkey: Vec<ScalarKey> = binding
-                        .right_keys
-                        .iter()
-                        .map(|col| {
-                            let val = rrow
-                                .columns
-                                .get(&(binding.right_sheet_id.clone(), col.clone()))
-                                .unwrap_or(&ExactValue::Missing(NullReason::Blank));
-                            ScalarKey::from_exact(val)
-                        })
-                        .collect();
+                    let rkey = join_key_tuple(rrow, &binding.right_sheet_id, &binding.right_keys);
                     if rkey.iter().any(|k| matches!(k, ScalarKey::Null)) {
-                        warnings.push(format!("JOIN_NULL_RIGHT_KEY:{relationship_id}"));
+                        saw_null_right_key = true;
                         continue;
                     }
                     if right_index.insert(rkey, rrow).is_some() {
@@ -237,6 +228,9 @@ fn run_graph_blocking(
                         });
                     }
                 }
+                if saw_null_right_key {
+                    warnings.push(format!("JOIN_NULL_RIGHT_KEY:{relationship_id}"));
+                }
 
                 let mut joined_rows = Vec::with_capacity(left.rows.len());
                 let mut matched_rows = 0usize;
@@ -244,17 +238,7 @@ fn run_graph_blocking(
 
                 for (idx, lrow) in left.rows.iter().enumerate() {
                     check_loop_bounds(idx, graph.limits.poll_cancel_interval, deadline, &cancel)?;
-                    let lkey: Vec<ScalarKey> = binding
-                        .left_keys
-                        .iter()
-                        .map(|col| {
-                            let val = lrow
-                                .columns
-                                .get(&(binding.left_sheet_id.clone(), col.clone()))
-                                .unwrap_or(&ExactValue::Missing(NullReason::Blank));
-                            ScalarKey::from_exact(val)
-                        })
-                        .collect();
+                    let lkey = join_key_tuple(lrow, &binding.left_sheet_id, &binding.left_keys);
                     let lookup = if lkey.iter().any(|k| matches!(k, ScalarKey::Null)) {
                         None
                     } else {
@@ -570,6 +554,7 @@ fn stream_source_sheet(
         reason: "failed to open sealed snapshot read-only".to_owned(),
     })?;
 
+    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_FTS3_TOKENIZER, false);
     let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false);
     let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
     let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false);
@@ -578,6 +563,9 @@ fn stream_source_sheet(
         .map_err(|_| AnalyticsError::ExecutionFailed {
             reason: "failed to enforce read-only pragmas".to_owned(),
         })?;
+    let _ = conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0);
+    let _ = conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_FUNCTION_ARG, 8);
+    let _ = conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 1_048_576);
 
     // Deny-by-default authorizer scoped strictly to this sheet's requested columns + sidecar.
     let sheet_id_owned = sheet.sheet_id.clone();
@@ -614,6 +602,7 @@ fn stream_source_sheet(
     );
 
     // Load lossless sidecar tokens for exact decimal columns if present.
+    // Never silently swallow read/decode errors (which would fall back to lossy REAL).
     let mut exact_sidecar: BTreeMap<(i64, String), String> = BTreeMap::new();
     let has_exact_table: bool = conn
         .query_row(
@@ -621,23 +610,30 @@ fn stream_source_sheet(
             [EXACT_TOKENS_TABLE],
             |row| row.get::<_, i64>(0),
         )
-        .unwrap_or(0)
+        .map_err(|err| map_sqlite_scan_error(err, cancel, "failed checking exact token sidecar"))?
         != 0;
     if has_exact_table {
         let sql_tok =
             format!("SELECT row_num, col_id, token FROM {EXACT_TOKENS_TABLE} WHERE sheet_id = ?1");
-        if let Ok(mut stmt_tok) = conn.prepare(&sql_tok)
-            && let Ok(rows_tok) = stmt_tok.query_map([&sheet.sheet_id], |r| {
+        let mut stmt_tok = conn.prepare(&sql_tok).map_err(|err| {
+            map_sqlite_scan_error(err, cancel, "failed preparing exact token scan")
+        })?;
+        let rows_tok = stmt_tok
+            .query_map([&sheet.sheet_id], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                 ))
             })
-        {
-            for item in rows_tok.flatten() {
-                exact_sidecar.insert((item.0, item.1), item.2);
-            }
+            .map_err(|err| {
+                map_sqlite_scan_error(err, cancel, "failed querying exact token sidecar")
+            })?;
+        for item in rows_tok {
+            let (rn, cid, tok) = item.map_err(|err| {
+                map_sqlite_scan_error(err, cancel, "failed decoding exact token sidecar row")
+            })?;
+            exact_sidecar.insert((rn, cid), tok);
         }
     }
 
@@ -674,21 +670,10 @@ fn stream_source_sheet(
         })?;
 
     let mut out = Vec::new();
-    while let Some(row) = rows_iter.next().map_err(|err| {
-        if cancel.is_cancelled() {
-            AnalyticsError::Cancelled
-        } else if matches!(
-            err,
-            rusqlite::Error::SqliteFailure(ffi, _)
-                if ffi.code == rusqlite::ErrorCode::OperationInterrupted
-        ) {
-            AnalyticsError::DeadlineExceeded
-        } else {
-            AnalyticsError::ExecutionFailed {
-                reason: "snapshot scan failed".to_owned(),
-            }
-        }
-    })? {
+    while let Some(row) = rows_iter
+        .next()
+        .map_err(|err| map_sqlite_scan_error(err, cancel, "snapshot scan failed"))?
+    {
         if out.len() >= max_rows {
             return Err(AnalyticsError::LimitExceeded {
                 reason: format!("source scan exceeded max_joined_rows_per_stage ({max_rows})"),
@@ -766,6 +751,38 @@ fn decode_cell(vref: ValueRef<'_>, ctype: ColumnType, _prec: PrecisionStatus) ->
             }
         }
         ValueRef::Blob(_) => ExactValue::Missing(NullReason::InvalidNumber),
+    }
+}
+
+fn join_key_tuple(row: &GraphRow, sheet_id: &str, keys: &[String]) -> Vec<ScalarKey> {
+    keys.iter()
+        .map(|col| {
+            let val = row
+                .columns
+                .get(&(sheet_id.to_owned(), col.clone()))
+                .unwrap_or(&ExactValue::Missing(NullReason::Blank));
+            ScalarKey::from_exact(val)
+        })
+        .collect()
+}
+
+fn map_sqlite_scan_error(
+    err: rusqlite::Error,
+    cancel: &CancellationToken,
+    context: &str,
+) -> AnalyticsError {
+    if cancel.is_cancelled() {
+        AnalyticsError::Cancelled
+    } else if matches!(
+        err,
+        rusqlite::Error::SqliteFailure(ffi, _)
+            if ffi.code == rusqlite::ErrorCode::OperationInterrupted
+    ) {
+        AnalyticsError::DeadlineExceeded
+    } else {
+        AnalyticsError::ExecutionFailed {
+            reason: context.to_owned(),
+        }
     }
 }
 

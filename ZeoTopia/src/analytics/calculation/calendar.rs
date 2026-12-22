@@ -231,7 +231,11 @@ pub fn build_dense_series(
             })?;
         let b = &mut days[d_idx];
         b.has_activity = true;
-        b.order_count = b.order_count.saturating_add(ev.order_count);
+        b.order_count = b.order_count.checked_add(ev.order_count).ok_or_else(|| {
+            AnalyticsError::LimitExceeded {
+                reason: format!("order count overflow on {}", format_days(ev.day)),
+            }
+        })?;
         b.revenue =
             b.revenue
                 .checked_add(ev.revenue)
@@ -250,15 +254,21 @@ pub fn build_dense_series(
                     format_days(ev.day)
                 ),
             })?;
-        b.profit = b
-            .revenue
-            .checked_sub(b.cost)
-            .map_err(|e| AnalyticsError::LimitExceeded {
-                reason: format!(
-                    "overflow computing daily profit on {}: {e}",
-                    format_days(ev.day)
-                ),
-            })?;
+    }
+
+    // Compute daily profit once per active bucket after all events accumulate.
+    for days in buckets.values_mut() {
+        for b in days.iter_mut().filter(|b| b.has_activity) {
+            b.profit =
+                b.revenue
+                    .checked_sub(b.cost)
+                    .map_err(|e| AnalyticsError::LimitExceeded {
+                        reason: format!(
+                            "overflow computing daily profit on {}: {e}",
+                            format_days(b.day)
+                        ),
+                    })?;
+        }
     }
 
     Ok(CalendarSeries {

@@ -512,3 +512,61 @@ p3,Beta,6667
     );
     Ok(())
 }
+
+#[test]
+fn phase_4_partitioned_share_isolates_invalid_partition() -> TestResult {
+    use zeo_engine::analytics::calculation::select::execute_share;
+    use zeo_engine::analytics::calculation::{DataShape, GraphRow, NodeTable};
+
+    let make_row = |part: &str, val: ExactValue| GraphRow {
+        fields: BTreeMap::from([
+            ("part".to_owned(), ExactValue::Text(part.to_owned())),
+            ("amt".to_owned(), val),
+        ]),
+        columns: BTreeMap::new(),
+        coords: vec![],
+    };
+
+    let input = NodeTable {
+        node_id: "src".to_owned(),
+        shape: DataShape::Groups {
+            keys: vec!["part".to_owned()],
+        },
+        field_order: vec!["part".to_owned(), "amt".to_owned()],
+        rows: vec![
+            make_row("A", ExactValue::Int(60)),
+            make_row("A", ExactValue::Int(40)),
+            make_row("B", ExactValue::Int(10)),
+            make_row("B", ExactValue::Undefined(UndefinedReason::ZeroDenominator)),
+        ],
+        selection_meta: None,
+    };
+
+    let out = execute_share(
+        "sh",
+        &input,
+        "amt",
+        "share",
+        &["part".to_owned()],
+        &GraphLimits::default(),
+        &CancellationToken::new(),
+    )?;
+
+    // Partition A remains exact despite invalid entry in partition B.
+    assert_eq!(
+        out.rows[0].fields.get("share"),
+        Some(&ExactValue::Ratio(ExactRational::new(3, 5)?))
+    );
+    assert_eq!(
+        out.rows[1].fields.get("share"),
+        Some(&ExactValue::Ratio(ExactRational::new(2, 5)?))
+    );
+    // Partition B marks its numeric row Unavailable without leaking Rust Debug formatting.
+    match out.rows[2].fields.get("share") {
+        Some(ExactValue::Unavailable(msg)) => {
+            assert!(!msg.contains("ExactRational"));
+        }
+        other => return Err(format!("expected Unavailable for partition B, got {other:?}").into()),
+    }
+    Ok(())
+}

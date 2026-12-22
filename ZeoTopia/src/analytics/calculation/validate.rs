@@ -295,7 +295,17 @@ fn validate_node(
         }
         GraphNodeOp::Filter { predicate } => {
             let inp = expect_single_input(node, prior)?;
-            validate_predicate(predicate, inp, params, limits, 0, total_expr_nodes)?;
+            validate_predicate(
+                predicate,
+                inp,
+                params,
+                policy,
+                limits,
+                prior,
+                &node.id,
+                0,
+                total_expr_nodes,
+            )?;
             Ok(inp.clone())
         }
         GraphNodeOp::Join {
@@ -382,6 +392,14 @@ fn validate_node(
                 source_columns.insert(k.clone(), v.clone());
             }
             for (k, v) in &right.fields {
+                if fields.contains_key(k) {
+                    return Err(AnalyticsError::InvalidPlan {
+                        reason: format!(
+                            "Join node '{}' field collision on '{k}' between left and right inputs",
+                            node.id
+                        ),
+                    });
+                }
                 fields.insert(k.clone(), v.clone());
             }
             Ok(NodeSchema {
@@ -399,7 +417,16 @@ fn validate_node(
                 });
             }
             let mut out = inp.clone();
-            validate_computed_fields(fields, &mut out, params, policy, limits, total_expr_nodes)?;
+            validate_computed_fields(
+                fields,
+                &mut out,
+                params,
+                policy,
+                limits,
+                prior,
+                &node.id,
+                total_expr_nodes,
+            )?;
             Ok(out)
         }
         GraphNodeOp::Group { keys, measures } => {
@@ -455,7 +482,17 @@ fn validate_node(
                     });
                 }
                 if let Some(f) = &m.filter {
-                    validate_predicate(f, inp, params, limits, 0, total_expr_nodes)?;
+                    validate_predicate(
+                        f,
+                        inp,
+                        params,
+                        policy,
+                        limits,
+                        prior,
+                        &node.id,
+                        0,
+                        total_expr_nodes,
+                    )?;
                 }
                 let m_type = match m.op {
                     AggOp::CountRows => FieldType {
@@ -471,8 +508,17 @@ fn validate_node(
                                 reason: format!("measure '{}' requires an expression", m.field_id),
                             });
                         };
-                        let _ =
-                            validate_expr(expr, inp, params, policy, limits, 0, total_expr_nodes)?;
+                        let _ = validate_expr(
+                            expr,
+                            inp,
+                            params,
+                            policy,
+                            limits,
+                            prior,
+                            &node.id,
+                            0,
+                            total_expr_nodes,
+                        )?;
                         FieldType {
                             kind: FieldKind::Int,
                             unit: None,
@@ -487,8 +533,17 @@ fn validate_node(
                                 reason: format!("measure '{}' requires an expression", m.field_id),
                             });
                         };
-                        let et =
-                            validate_expr(expr, inp, params, policy, limits, 0, total_expr_nodes)?;
+                        let et = validate_expr(
+                            expr,
+                            inp,
+                            params,
+                            policy,
+                            limits,
+                            prior,
+                            &node.id,
+                            0,
+                            total_expr_nodes,
+                        )?;
                         if matches!(m.op, AggOp::Sum | AggOp::Avg)
                             && !matches!(
                                 et.kind,
@@ -528,7 +583,16 @@ fn validate_node(
         GraphNodeOp::Derive { fields } => {
             let inp = expect_single_input(node, prior)?;
             let mut out = inp.clone();
-            validate_computed_fields(fields, &mut out, params, policy, limits, total_expr_nodes)?;
+            validate_computed_fields(
+                fields,
+                &mut out,
+                params,
+                policy,
+                limits,
+                prior,
+                &node.id,
+                total_expr_nodes,
+            )?;
             Ok(out)
         }
         GraphNodeOp::Share {
@@ -738,12 +802,15 @@ fn validate_node(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_computed_fields(
     defs: &[ComputedFieldDef],
     schema: &mut NodeSchema,
     params: &BTreeMap<String, BoundParameter>,
     policy: SemanticPolicy,
     limits: &GraphLimits,
+    prior: &BTreeMap<String, NodeSchema>,
+    current_node_id: &str,
     total_expr_nodes: &mut usize,
 ) -> Result<(), AnalyticsError> {
     if defs.is_empty() {
@@ -764,6 +831,8 @@ fn validate_computed_fields(
             params,
             policy,
             limits,
+            prior,
+            current_node_id,
             0,
             total_expr_nodes,
         )?;
@@ -772,12 +841,15 @@ fn validate_computed_fields(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_expr(
     expr: &Expr,
     input: &NodeSchema,
     params: &BTreeMap<String, BoundParameter>,
     policy: SemanticPolicy,
     limits: &GraphLimits,
+    prior: &BTreeMap<String, NodeSchema>,
+    current_node_id: &str,
     depth: usize,
     total_nodes: &mut usize,
 ) -> Result<FieldType, AnalyticsError> {
@@ -810,6 +882,14 @@ fn validate_expr(
                 ),
             }),
         Expr::Field { field_ref } => {
+            if field_ref.node_id != current_node_id && !prior.contains_key(&field_ref.node_id) {
+                return Err(AnalyticsError::InvalidPlan {
+                    reason: format!(
+                        "expression references unknown or non-prior node '{}'",
+                        field_ref.node_id
+                    ),
+                });
+            }
             input
                 .fields
                 .get(&field_ref.field_id)
@@ -830,8 +910,28 @@ fn validate_expr(
             Ok(field_type_from_param(&p.value))
         }
         Expr::Binary { op, left, right } => {
-            let lt = validate_expr(left, input, params, policy, limits, depth + 1, total_nodes)?;
-            let rt = validate_expr(right, input, params, policy, limits, depth + 1, total_nodes)?;
+            let lt = validate_expr(
+                left,
+                input,
+                params,
+                policy,
+                limits,
+                prior,
+                current_node_id,
+                depth + 1,
+                total_nodes,
+            )?;
+            let rt = validate_expr(
+                right,
+                input,
+                params,
+                policy,
+                limits,
+                prior,
+                current_node_id,
+                depth + 1,
+                total_nodes,
+            )?;
             if !is_numeric(lt.kind) || !is_numeric(rt.kind) {
                 return Err(AnalyticsError::InvalidPlan {
                     reason: format!("arithmetic operator {op:?} requires numeric operands"),
@@ -858,16 +958,23 @@ fn validate_expr(
                     },
                     lt.unit.or(rt.unit),
                 ),
-                BinaryOp::Mul => (
-                    if lt.kind == FieldKind::Ratio || rt.kind == FieldKind::Ratio {
-                        FieldKind::Ratio
-                    } else if lt.kind == FieldKind::Decimal || rt.kind == FieldKind::Decimal {
-                        FieldKind::Decimal
-                    } else {
-                        FieldKind::Int
-                    },
-                    lt.unit.or(rt.unit),
-                ),
+                BinaryOp::Mul => {
+                    // Preserve unit only when one operand is dimensionless (e.g. units × INR = INR).
+                    let out_unit = match (lt.unit, rt.unit) {
+                        (Some(u), None) | (None, Some(u)) => Some(u),
+                        (Some(_), Some(_)) | (None, None) => None,
+                    };
+                    (
+                        if lt.kind == FieldKind::Ratio || rt.kind == FieldKind::Ratio {
+                            FieldKind::Ratio
+                        } else if lt.kind == FieldKind::Decimal || rt.kind == FieldKind::Decimal {
+                            FieldKind::Decimal
+                        } else {
+                            FieldKind::Int
+                        },
+                        out_unit,
+                    )
+                }
                 BinaryOp::Div => (FieldKind::Ratio, None),
             };
             Ok(FieldType {
@@ -883,13 +990,25 @@ fn validate_expr(
             then_expr,
             else_expr,
         } => {
-            validate_predicate(condition, input, params, limits, depth + 1, total_nodes)?;
+            validate_predicate(
+                condition,
+                input,
+                params,
+                policy,
+                limits,
+                prior,
+                current_node_id,
+                depth + 1,
+                total_nodes,
+            )?;
             let tt = validate_expr(
                 then_expr,
                 input,
                 params,
                 policy,
                 limits,
+                prior,
+                current_node_id,
                 depth + 1,
                 total_nodes,
             )?;
@@ -899,6 +1018,8 @@ fn validate_expr(
                 params,
                 policy,
                 limits,
+                prior,
+                current_node_id,
                 depth + 1,
                 total_nodes,
             )?;
@@ -923,6 +1044,8 @@ fn validate_expr(
                 params,
                 policy,
                 limits,
+                prior,
+                current_node_id,
                 depth + 1,
                 total_nodes,
             )?;
@@ -932,6 +1055,8 @@ fn validate_expr(
                 params,
                 policy,
                 limits,
+                prior,
+                current_node_id,
                 depth + 1,
                 total_nodes,
             )?;
@@ -952,11 +1077,15 @@ fn validate_expr(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_predicate(
     pred: &Predicate,
     input: &NodeSchema,
     params: &BTreeMap<String, BoundParameter>,
+    policy: SemanticPolicy,
     limits: &GraphLimits,
+    prior: &BTreeMap<String, NodeSchema>,
+    current_node_id: &str,
     depth: usize,
     total_nodes: &mut usize,
 ) -> Result<(), AnalyticsError> {
@@ -974,15 +1103,16 @@ fn validate_predicate(
             reason: format!("graph exceeds max_expr_nodes ({})", limits.max_expr_nodes),
         });
     }
-    let default_policy = SemanticPolicy::default();
     match pred {
         Predicate::Compare { op, left, right } => {
             let lt = validate_expr(
                 left,
                 input,
                 params,
-                default_policy,
+                policy,
                 limits,
+                prior,
+                current_node_id,
                 depth + 1,
                 total_nodes,
             )?;
@@ -990,8 +1120,10 @@ fn validate_predicate(
                 right,
                 input,
                 params,
-                default_policy,
+                policy,
                 limits,
+                prior,
+                current_node_id,
                 depth + 1,
                 total_nodes,
             )?;
@@ -1015,8 +1147,10 @@ fn validate_predicate(
                 expr,
                 input,
                 params,
-                default_policy,
+                policy,
                 limits,
+                prior,
+                current_node_id,
                 depth + 1,
                 total_nodes,
             )?;
@@ -1027,8 +1161,10 @@ fn validate_predicate(
                 expr,
                 input,
                 params,
-                default_policy,
+                policy,
                 limits,
+                prior,
+                current_node_id,
                 depth + 1,
                 total_nodes,
             )?;
@@ -1049,13 +1185,31 @@ fn validate_predicate(
                 });
             }
             for item in items {
-                validate_predicate(item, input, params, limits, depth + 1, total_nodes)?;
+                validate_predicate(
+                    item,
+                    input,
+                    params,
+                    policy,
+                    limits,
+                    prior,
+                    current_node_id,
+                    depth + 1,
+                    total_nodes,
+                )?;
             }
             Ok(())
         }
-        Predicate::Not { item } => {
-            validate_predicate(item, input, params, limits, depth + 1, total_nodes)
-        }
+        Predicate::Not { item } => validate_predicate(
+            item,
+            input,
+            params,
+            policy,
+            limits,
+            prior,
+            current_node_id,
+            depth + 1,
+            total_nodes,
+        ),
     }
 }
 

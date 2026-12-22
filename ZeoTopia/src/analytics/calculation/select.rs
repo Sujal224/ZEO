@@ -31,27 +31,15 @@ pub fn execute_share(
     cancel: &CancellationToken,
 ) -> Result<NodeTable, AnalyticsError> {
     let mut totals: BTreeMap<Vec<ScalarKey>, Option<ExactRational>> = BTreeMap::new();
-    let mut saw_invalid = false;
+    let mut invalid_partitions: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
 
     for (idx, row) in input.rows.iter().enumerate() {
         if idx % limits.poll_cancel_interval.max(1) == 0 && cancel.is_cancelled() {
             return Err(AnalyticsError::Cancelled);
         }
-        let pk: Vec<ScalarKey> = partition_keys
-            .iter()
-            .map(|k| {
-                ScalarKey::from_exact(
-                    row.fields
-                        .get(k)
-                        .unwrap_or(&ExactValue::Missing(NullReason::Blank)),
-                )
-            })
-            .collect();
-        let entry = totals.entry(pk).or_insert(None);
-        let val = row
-            .fields
-            .get(field_id)
-            .unwrap_or(&ExactValue::Missing(NullReason::Blank));
+        let pk = partition_key_for(row, partition_keys);
+        let entry = totals.entry(pk.clone()).or_insert(None);
+        let val = row_value(row, field_id);
         match as_exact_rational(val) {
             Ok(Some(r)) => {
                 *entry = Some(match *entry {
@@ -68,7 +56,7 @@ pub fn execute_share(
             }
             Ok(None) => {
                 if !matches!(val, ExactValue::Missing(_)) {
-                    saw_invalid = true;
+                    invalid_partitions.insert(pk);
                 }
             }
             Err(e) => {
@@ -82,28 +70,17 @@ pub fn execute_share(
     let mut out_rows = Vec::with_capacity(input.rows.len());
     for row in &input.rows {
         let mut next = row.clone();
-        let pk: Vec<ScalarKey> = partition_keys
-            .iter()
-            .map(|k| {
-                ScalarKey::from_exact(
-                    row.fields
-                        .get(k)
-                        .unwrap_or(&ExactValue::Missing(NullReason::Blank)),
-                )
-            })
-            .collect();
+        let pk = partition_key_for(row, partition_keys);
         let denom = totals.get(&pk).copied().flatten();
-        let num = row
-            .fields
-            .get(field_id)
-            .unwrap_or(&ExactValue::Missing(NullReason::Blank));
+        let num = row_value(row, field_id);
+        let partition_invalid = invalid_partitions.contains(&pk);
 
         let share_val = match (as_exact_rational(num), denom) {
             (Ok(Some(_)), Some(d)) if d.is_zero() => {
                 ExactValue::Undefined(UndefinedReason::ZeroDenominator)
             }
-            (Ok(Some(n)), Some(d)) if saw_invalid => ExactValue::Unavailable(format!(
-                "share denominator incomplete for '{field_id}': {n:?}/{d:?}"
+            (Ok(Some(_)), Some(_)) if partition_invalid => ExactValue::Unavailable(format!(
+                "share denominator incomplete for '{field_id}' in this partition"
             )),
             (Ok(Some(n)), Some(d)) => n.checked_div(d).map_or(
                 ExactValue::Undefined(UndefinedReason::DomainError),
@@ -471,6 +448,18 @@ fn extract_key_labels(table: &NodeTable) -> BTreeSet<String> {
         out.insert(label);
     }
     out
+}
+
+fn row_value<'a>(row: &'a GraphRow, field_id: &str) -> &'a ExactValue {
+    row.fields
+        .get(field_id)
+        .unwrap_or(&ExactValue::Missing(NullReason::Blank))
+}
+
+fn partition_key_for(row: &GraphRow, keys: &[String]) -> Vec<ScalarKey> {
+    keys.iter()
+        .map(|k| ScalarKey::from_exact(row_value(row, k)))
+        .collect()
 }
 
 fn compare_nulls_last(a: &ScalarKey, b: &ScalarKey, dir: SortDir) -> Ordering {
