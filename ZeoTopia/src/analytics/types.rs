@@ -1,6 +1,9 @@
 //! Shared spreadsheet schemas, plans and result types.
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
+use crate::analytics::calculation::PrecisionStatus;
 use crate::analytics::formula::FormulaColumnStatus;
 /// Version string stamped on every saved analytics result for reproducibility.
 pub const COMPILER_VERSION: &str = "analytics-sql-v1";
@@ -53,6 +56,12 @@ pub struct DatasetColumnSchema {
     pub has_formulas: bool,
     #[serde(default)]
     pub formula_status: FormulaColumnStatus,
+    /// Lossless precision guarantee (`legacy_float` by default for pre-Phase-2 schemas).
+    #[serde(default)]
+    pub precision: PrecisionStatus,
+    /// Maximum fractional decimal scale observed for exact decimal columns (`0..=18`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exact_scale: Option<u8>,
     pub notes: Option<String>,
 }
 
@@ -90,6 +99,9 @@ pub struct ImportedSheet {
     pub warnings: Vec<String>,
     /// Ordered tuples of `(original_row_number_1_based, cell_values)`.
     pub rows: Vec<(i64, Vec<SnapshotCell>)>,
+    /// Lossless original decimal tokens keyed by `(row_number_1_based, col_index_0_based)`
+    /// persisted in the sealed snapshot's internal `_zeo_exact_tokens` sidecar table.
+    pub exact_tokens: BTreeMap<(i64, usize), String>,
 }
 
 /// Allowed dimension transforms (`Agent.md` §10).

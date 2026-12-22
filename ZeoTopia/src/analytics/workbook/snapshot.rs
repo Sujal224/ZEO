@@ -4,7 +4,7 @@
 //! immutable SQLite database containing tables `s1`, `s2`, ..., `sN`, then reopened
 //! read-only to verify exact tables, columns, and row counts before publication.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::types::Value as SqlValue;
@@ -14,6 +14,10 @@ use uuid::Uuid;
 use crate::analytics::importer::SealedSnapshot;
 use crate::analytics::{AnalyticsError, DatasetSheetSchema, ImportedSheet, SnapshotCell};
 use crate::util::sha256_hex;
+
+/// Internal sidecar table storing lossless decimal text tokens alongside typed SQLite tables.
+/// Never authorized for user or model SQL queries.
+pub const EXACT_TOKENS_TABLE: &str = "_zeo_exact_tokens";
 
 struct TempDbGuard {
     path: PathBuf,
@@ -122,6 +126,11 @@ fn build_and_verify_blocking(sheets: &[ImportedSheet]) -> Result<Vec<u8>, Analyt
             write_sheet_table(&tx, sheet)?;
         }
 
+        let total_exact_tokens: usize = sheets.iter().map(|s| s.exact_tokens.len()).sum();
+        if total_exact_tokens > 0 {
+            write_exact_tokens_table(&tx, sheets)?;
+        }
+
         tx.commit().map_err(|_| AnalyticsError::ExecutionFailed {
             reason: "failed to commit workbook snapshot transaction".to_owned(),
         })?;
@@ -133,6 +142,114 @@ fn build_and_verify_blocking(sheets: &[ImportedSheet]) -> Result<Vec<u8>, Analyt
     std::fs::read(&guard.path).map_err(|_| AnalyticsError::ExecutionFailed {
         reason: "failed to read sealed workbook snapshot bytes".to_owned(),
     })
+}
+
+fn write_exact_tokens_table(
+    tx: &rusqlite::Transaction<'_>,
+    sheets: &[ImportedSheet],
+) -> Result<(), AnalyticsError> {
+    let create_sql = format!(
+        "CREATE TABLE {EXACT_TOKENS_TABLE} (
+            sheet_id TEXT NOT NULL,
+            row_num INTEGER NOT NULL,
+            col_id TEXT NOT NULL,
+            token TEXT NOT NULL,
+            PRIMARY KEY (sheet_id, row_num, col_id)
+        ) WITHOUT ROWID"
+    );
+    tx.execute(&create_sql, [])
+        .map_err(|_| AnalyticsError::ExecutionFailed {
+            reason: "failed to create exact tokens sidecar table".to_owned(),
+        })?;
+
+    let insert_sql = format!(
+        "INSERT INTO {EXACT_TOKENS_TABLE} (sheet_id, row_num, col_id, token) VALUES (?, ?, ?, ?)"
+    );
+    let mut stmt = tx
+        .prepare(&insert_sql)
+        .map_err(|_| AnalyticsError::ExecutionFailed {
+            reason: "failed to prepare exact token insert".to_owned(),
+        })?;
+
+    for sheet in sheets {
+        for (&(row_num, col_idx), token) in &sheet.exact_tokens {
+            let Some(col) = sheet.schema.columns.get(col_idx) else {
+                continue;
+            };
+            stmt.execute(rusqlite::params![
+                sheet.schema.sheet_id,
+                row_num,
+                col.id,
+                token
+            ])
+            .map_err(|_| AnalyticsError::ExecutionFailed {
+                reason: "failed to insert exact decimal token".to_owned(),
+            })?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Read lossless decimal tokens for one `(sheet_id, col_id)` from a sealed snapshot.
+/// Returns an empty map for legacy snapshots without the `_zeo_exact_tokens` sidecar.
+pub fn read_exact_tokens(
+    snapshot_bytes: &[u8],
+    sheet_id: &str,
+    col_id: &str,
+) -> Result<BTreeMap<i64, String>, AnalyticsError> {
+    let guard = TempDbGuard::new("zeo-wb-tokens");
+    std::fs::write(&guard.path, snapshot_bytes).map_err(|_| AnalyticsError::ExecutionFailed {
+        reason: "failed to materialize snapshot for exact token read".to_owned(),
+    })?;
+    let conn = Connection::open_with_flags(
+        &guard.path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|_| AnalyticsError::ExecutionFailed {
+        reason: "failed to open snapshot read-only for exact tokens".to_owned(),
+    })?;
+    conn.execute_batch("PRAGMA query_only = ON;")
+        .map_err(|_| AnalyticsError::ExecutionFailed {
+            reason: "failed to enforce query_only for exact tokens".to_owned(),
+        })?;
+
+    let has_table: bool =
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [EXACT_TOKENS_TABLE],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(|_| AnalyticsError::ExecutionFailed {
+            reason: "failed checking exact token sidecar".to_owned(),
+        })? != 0;
+    if !has_table {
+        return Ok(BTreeMap::new());
+    }
+
+    let sql = format!(
+        "SELECT row_num, token FROM {EXACT_TOKENS_TABLE} WHERE sheet_id = ?1 AND col_id = ?2 ORDER BY row_num ASC"
+    );
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|_| AnalyticsError::ExecutionFailed {
+            reason: "failed preparing exact token read".to_owned(),
+        })?;
+    let mut out = BTreeMap::new();
+    let rows = stmt
+        .query_map(rusqlite::params![sheet_id, col_id], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|_| AnalyticsError::ExecutionFailed {
+            reason: "failed reading exact tokens".to_owned(),
+        })?;
+    for pair in rows {
+        let (rn, tok) = pair.map_err(|_| AnalyticsError::ExecutionFailed {
+            reason: "failed decoding exact token row".to_owned(),
+        })?;
+        out.insert(rn, tok);
+    }
+    Ok(out)
 }
 
 fn write_sheet_table(
@@ -217,7 +334,7 @@ fn verify_snapshot_file_read_only(
         .map_err(|_| AnalyticsError::ExecutionFailed {
             reason: "failed to inspect snapshot tables".to_owned(),
         })?;
-    let actual_tables: BTreeSet<String> = stmt
+    let mut actual_tables: BTreeSet<String> = stmt
         .query_map([], |row| row.get::<_, String>(0))
         .map_err(|_| AnalyticsError::ExecutionFailed {
             reason: "failed to read snapshot table list".to_owned(),
@@ -226,6 +343,8 @@ fn verify_snapshot_file_read_only(
         .map_err(|_| AnalyticsError::ExecutionFailed {
             reason: "failed to collect snapshot table list".to_owned(),
         })?;
+    // Allow optional internal lossless-token sidecar without exposing it as a sheet table.
+    let _has_exact_sidecar = actual_tables.remove(EXACT_TOKENS_TABLE);
 
     let expected_tables: BTreeSet<String> = schemas.iter().map(|s| s.sheet_id.clone()).collect();
     if actual_tables != expected_tables {

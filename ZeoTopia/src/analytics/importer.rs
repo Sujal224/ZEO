@@ -5,6 +5,10 @@ use std::io::Cursor;
 
 use calamine::{Data, Reader, Xlsx, open_workbook_from_rs};
 
+use crate::analytics::calculation::dates::{
+    ExcelDateError, excel_serial_to_iso_date_checked, parse_strict_iso_date,
+};
+use crate::analytics::calculation::values::{ExactDecimal, PrecisionStatus};
 use crate::analytics::formula::{
     FormulaCellRecord, FormulaCellValue, FormulaColumnStatus, FormulaDependencyGraph,
     FormulaSheetInput, evaluate_workbook_formulas,
@@ -15,7 +19,6 @@ use crate::analytics::{
     AnalyticsError, AnalyticsLimits, ColumnType, DatasetColumnSchema, DatasetSheetSchema,
     ImportedSheet, SnapshotCell,
 };
-use crate::util::format_unix_secs;
 
 /// Complete workbook import metadata, populated visible sheets, and private formula evaluation records.
 #[derive(Debug, Clone)]
@@ -411,9 +414,10 @@ fn raw_to_formula_val(cell: &RawCell, is_1904: bool) -> FormulaCellValue {
         RawCell::Float(f) => FormulaCellValue::Float(*f),
         RawCell::Bool(b) => FormulaCellValue::Bool(*b),
         RawCell::String(s) => FormulaCellValue::String(s.clone()),
-        RawCell::ExcelDate(serial) => {
-            FormulaCellValue::String(excel_serial_to_iso_date(*serial, is_1904))
-        }
+        RawCell::ExcelDate(serial) => match excel_serial_to_iso_date_checked(*serial, is_1904) {
+            Ok(iso) => FormulaCellValue::String(iso),
+            Err(_) => FormulaCellValue::Empty,
+        },
     }
 }
 
@@ -492,6 +496,7 @@ fn build_imported_sheet(
 
         let mut null_count = 0u64;
         let mut saw_date = 0usize;
+        let mut saw_invalid_iso_date = false;
         let mut saw_int = 0usize;
         let mut saw_float = 0usize;
         let mut saw_bool = 0usize;
@@ -518,11 +523,18 @@ fn build_imported_sheet(
                     if let Some(curr) = detect_currency_symbol(s) {
                         detected_currencies.insert(curr);
                     }
-                    if looks_like_iso_date(s) {
+                    if parse_strict_iso_date(s).is_some() {
                         saw_date += 1;
+                    } else if is_iso_date_shape(s) {
+                        saw_invalid_iso_date = true;
+                        saw_str += 1;
+                    } else if is_leading_zero_identifier(s) {
+                        saw_str += 1;
                     } else if parse_strict_i64(s).is_some() {
                         saw_int += 1;
-                    } else if s.parse::<f64>().is_ok_and(f64::is_finite) {
+                    } else if ExactDecimal::parse(s).is_ok()
+                        || s.parse::<f64>().is_ok_and(f64::is_finite)
+                    {
                         saw_float += 1;
                     } else if matches!(s.to_ascii_lowercase().as_str(), "true" | "false") {
                         saw_bool += 1;
@@ -584,6 +596,50 @@ fn build_imported_sheet(
         if has_formulas {
             warnings.push(format!("FORMULA_CELLS_DETECTED:c{}", col_idx + 1));
         }
+        if saw_date > 0 && saw_invalid_iso_date {
+            warnings.push(format!("INVALID_DATE_DETECTED:c{}", col_idx + 1));
+        }
+
+        // Track lossless precision per column honestly:
+        // - Integers, minor units, dates, booleans, and strings are exact.
+        // - Decimal columns are Exact ONLY when every non-empty cell has a lossless ExactDecimal token
+        //   (e.g. CSV text token); XLSX IEEE-754 floats remain Approximate.
+        let mut all_decimal_exact = col_type == ColumnType::Decimal;
+        let mut max_exact_scale: u8 = 0;
+        if all_decimal_exact {
+            for (_, cells) in &raw_rows {
+                match cells.get(col_idx).unwrap_or(&RawCell::Empty) {
+                    RawCell::Empty => {}
+                    RawCell::Int(_) => {}
+                    RawCell::String(s) => match ExactDecimal::parse(s) {
+                        Ok(d) => max_exact_scale = max_exact_scale.max(d.scale),
+                        Err(_) => {
+                            all_decimal_exact = false;
+                            break;
+                        }
+                    },
+                    RawCell::Float(_) | RawCell::Bool(_) | RawCell::ExcelDate(_) => {
+                        all_decimal_exact = false;
+                        break;
+                    }
+                }
+            }
+        }
+        let (precision, exact_scale) = match col_type {
+            ColumnType::Decimal if all_decimal_exact && !has_formulas => {
+                (PrecisionStatus::Exact, Some(max_exact_scale))
+            }
+            ColumnType::Decimal => (PrecisionStatus::Approximate, None),
+            ColumnType::IntegerMinorUnits | ColumnType::Integer if has_formulas => {
+                (PrecisionStatus::Approximate, None)
+            }
+            ColumnType::IntegerMinorUnits | ColumnType::Integer => {
+                (PrecisionStatus::Exact, Some(0))
+            }
+            ColumnType::Boolean | ColumnType::Date | ColumnType::String => {
+                (PrecisionStatus::Exact, None)
+            }
+        };
 
         col_types.push(col_type);
         columns.push(DatasetColumnSchema {
@@ -597,6 +653,8 @@ fn build_imported_sheet(
             null_count,
             has_formulas,
             formula_status,
+            precision,
+            exact_scale,
             notes: None,
         });
     }
@@ -612,6 +670,7 @@ fn build_imported_sheet(
     }
 
     let mut typed_rows = Vec::with_capacity(raw_rows.len());
+    let mut exact_tokens: BTreeMap<(i64, usize), String> = BTreeMap::new();
     let mut saw_subtotal = false;
 
     for (row_num, cells) in raw_rows {
@@ -624,7 +683,29 @@ fn build_imported_sheet(
                     saw_subtotal = true;
                 }
             }
-            out_cells.push(coerce_cell(raw, *col_type, is_1904));
+            // Capture lossless exact decimal tokens for Exact decimal columns.
+            if *col_type == ColumnType::Decimal
+                && columns[col_idx].precision == PrecisionStatus::Exact
+            {
+                match raw {
+                    RawCell::String(s) => {
+                        if let Ok(d) = ExactDecimal::parse(s) {
+                            exact_tokens.insert((row_num, col_idx), d.to_canonical_string());
+                        }
+                    }
+                    RawCell::Int(i) => {
+                        exact_tokens.insert((row_num, col_idx), i.to_string());
+                    }
+                    _ => {}
+                }
+            }
+            let (cell, maybe_warn) = coerce_cell(raw, *col_type, is_1904, col_idx);
+            if let Some(w) = maybe_warn
+                && !warnings.contains(&w)
+            {
+                warnings.push(w);
+            }
+            out_cells.push(cell);
         }
         typed_rows.push((row_num, out_cells));
     }
@@ -654,79 +735,120 @@ fn build_imported_sheet(
         },
         warnings,
         rows: typed_rows,
+        exact_tokens,
     })
 }
 
-fn coerce_cell(raw: &RawCell, col_type: ColumnType, is_1904: bool) -> SnapshotCell {
+fn coerce_cell(
+    raw: &RawCell,
+    col_type: ColumnType,
+    is_1904: bool,
+    col_idx: usize,
+) -> (SnapshotCell, Option<String>) {
     match (raw, col_type) {
-        (RawCell::Empty, _) => SnapshotCell::Null,
+        (RawCell::Empty, _) => (SnapshotCell::Null, None),
         (RawCell::ExcelDate(serial), ColumnType::Date) => {
-            SnapshotCell::Text(excel_serial_to_iso_date(*serial, is_1904))
+            match excel_serial_to_iso_date_checked(*serial, is_1904) {
+                Ok(iso) => (SnapshotCell::Text(iso), None),
+                Err(ExcelDateError::Phantom1900LeapDay) => (
+                    SnapshotCell::Null,
+                    Some(format!("EXCEL_PHANTOM_1900_LEAP_DAY:c{}", col_idx + 1)),
+                ),
+                Err(ExcelDateError::InvalidSerial) => (
+                    SnapshotCell::Null,
+                    Some(format!("INVALID_DATE_DETECTED:c{}", col_idx + 1)),
+                ),
+            }
         }
         (RawCell::Int(i), ColumnType::IntegerMinorUnits | ColumnType::Integer) => {
-            SnapshotCell::Integer(*i)
+            (SnapshotCell::Integer(*i), None)
         }
         (RawCell::Float(f), ColumnType::IntegerMinorUnits | ColumnType::Integer) =>
         {
             #[allow(clippy::cast_possible_truncation)]
-            SnapshotCell::Integer(*f as i64)
+            (SnapshotCell::Integer(*f as i64), None)
         }
-        (RawCell::String(s), ColumnType::IntegerMinorUnits | ColumnType::Integer) => {
-            parse_strict_i64(s).map_or(SnapshotCell::Null, SnapshotCell::Integer)
+        (RawCell::String(s), ColumnType::IntegerMinorUnits | ColumnType::Integer) => (
+            parse_strict_i64(s).map_or(SnapshotCell::Null, SnapshotCell::Integer),
+            None,
+        ),
+        (RawCell::Int(i), ColumnType::Decimal) => (SnapshotCell::Decimal(*i as f64), None),
+        (RawCell::Float(f), ColumnType::Decimal) => (SnapshotCell::Decimal(*f), None),
+        (RawCell::String(s), ColumnType::Decimal) => (
+            s.parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .map_or(SnapshotCell::Null, SnapshotCell::Decimal),
+            None,
+        ),
+        (RawCell::Bool(b), ColumnType::Boolean) => (SnapshotCell::Boolean(*b), None),
+        (RawCell::String(s), ColumnType::Boolean) => (
+            match s.to_ascii_lowercase().as_str() {
+                "true" => SnapshotCell::Boolean(true),
+                "false" => SnapshotCell::Boolean(false),
+                _ => return (SnapshotCell::Null, None),
+            },
+            None,
+        ),
+        (RawCell::String(s), ColumnType::Date) => {
+            if parse_strict_iso_date(s).is_some() {
+                (SnapshotCell::Text(s.clone()), None)
+            } else {
+                (
+                    SnapshotCell::Null,
+                    Some(format!("INVALID_DATE_DETECTED:c{}", col_idx + 1)),
+                )
+            }
         }
-        (RawCell::Int(i), ColumnType::Decimal) => SnapshotCell::Decimal(*i as f64),
-        (RawCell::Float(f), ColumnType::Decimal) => SnapshotCell::Decimal(*f),
-        (RawCell::String(s), ColumnType::Decimal) => s
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite())
-            .map_or(SnapshotCell::Null, SnapshotCell::Decimal),
-        (RawCell::Bool(b), ColumnType::Boolean) => SnapshotCell::Boolean(*b),
-        (RawCell::String(s), ColumnType::Boolean) => match s.to_ascii_lowercase().as_str() {
-            "true" => SnapshotCell::Boolean(true),
-            "false" => SnapshotCell::Boolean(false),
-            _ => SnapshotCell::Null,
-        },
-        (RawCell::String(s), ColumnType::Date | ColumnType::String) => {
-            SnapshotCell::Text(s.clone())
-        }
+        (RawCell::String(s), ColumnType::String) => (SnapshotCell::Text(s.clone()), None),
         (RawCell::Int(i), ColumnType::Date | ColumnType::String) => {
-            SnapshotCell::Text(i.to_string())
+            (SnapshotCell::Text(i.to_string()), None)
         }
         (RawCell::Float(f), ColumnType::Date | ColumnType::String) => {
-            SnapshotCell::Text(f.to_string())
+            (SnapshotCell::Text(f.to_string()), None)
         }
         (RawCell::Bool(b), ColumnType::Date | ColumnType::String) => {
-            SnapshotCell::Text(b.to_string())
+            (SnapshotCell::Text(b.to_string()), None)
         }
         (RawCell::ExcelDate(serial), ColumnType::String) => {
-            SnapshotCell::Text(excel_serial_to_iso_date(*serial, is_1904))
+            match excel_serial_to_iso_date_checked(*serial, is_1904) {
+                Ok(iso) => (SnapshotCell::Text(iso), None),
+                Err(ExcelDateError::Phantom1900LeapDay) => (
+                    SnapshotCell::Null,
+                    Some(format!("EXCEL_PHANTOM_1900_LEAP_DAY:c{}", col_idx + 1)),
+                ),
+                Err(ExcelDateError::InvalidSerial) => (
+                    SnapshotCell::Null,
+                    Some(format!("INVALID_DATE_DETECTED:c{}", col_idx + 1)),
+                ),
+            }
         }
-        _ => SnapshotCell::Null,
+        _ => (SnapshotCell::Null, None),
     }
-}
-
-fn looks_like_iso_date(raw: &str) -> bool {
-    let b = raw.as_bytes();
-    b.len() == 10
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b[..4].iter().all(u8::is_ascii_digit)
-        && b[5..7].iter().all(u8::is_ascii_digit)
-        && b[8..10].iter().all(u8::is_ascii_digit)
 }
 
 fn parse_strict_i64(raw: &str) -> Option<i64> {
     let s = raw.trim();
-    if s.is_empty() {
-        return None;
-    }
-    // Preserve leading-zero identifiers (e.g. postal codes "01234") as strings!
-    let unsigned = s.strip_prefix('-').unwrap_or(s);
-    if unsigned.len() > 1 && unsigned.starts_with('0') {
+    if s.is_empty() || is_leading_zero_identifier(s) {
         return None;
     }
     s.parse::<i64>().ok()
+}
+
+fn is_leading_zero_identifier(raw: &str) -> bool {
+    let s = raw.trim();
+    let unsigned = s.strip_prefix(['+', '-']).unwrap_or(s);
+    unsigned.len() > 1 && unsigned.starts_with('0') && unsigned.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_iso_date_shape(raw: &str) -> bool {
+    let b = raw.trim().as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit)
 }
 
 fn detect_currency_symbol(s: &str) -> Option<&'static str> {
@@ -741,19 +863,6 @@ fn detect_currency_symbol(s: &str) -> Option<&'static str> {
     } else {
         None
     }
-}
-
-/// Convert Excel 1900 or 1904 date serial number to `YYYY-MM-DD`.
-fn excel_serial_to_iso_date(serial: f64, is_1904: bool) -> String {
-    #[allow(clippy::cast_possible_truncation)]
-    let whole_days = serial.floor() as i64;
-    // Excel 1900 epoch offset (accounting for phantom 1900-02-29): 25,569 days to 1970-01-01.
-    // Excel 1904 epoch offset (1904-01-01): 24,107 days to 1970-01-01.
-    let epoch_offset = if is_1904 { 24_107 } else { 25_569 };
-    let unix_days = whole_days - epoch_offset;
-    let unix_secs = unix_days.max(0).saturating_mul(86_400);
-    let iso = format_unix_secs(u64::try_from(unix_secs).unwrap_or(0));
-    iso.get(..10).unwrap_or(&iso).to_owned()
 }
 
 fn excel_col_label(col_count: usize) -> String {
