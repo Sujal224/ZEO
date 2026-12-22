@@ -120,33 +120,44 @@ export function GraphEvidenceView({ evidence, title = "Verified calculation" }: 
                     </tr>
                   </thead>
                   <tbody>
-                    {rows.map(({ rowKey, map }) => (
-                      <tr key={rowKey} className="border-b border-border last:border-b-0">
-                        {section.field_order.map((fieldId) => {
-                          const cell = map.get(fieldId);
-                          if (!cell) {
+                    {rows.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={Math.max(section.field_order.length, 1)}
+                          className="px-3 py-3 text-center text-muted-foreground"
+                        >
+                          No matching rows
+                        </td>
+                      </tr>
+                    ) : (
+                      rows.map(({ rowKey, map }) => (
+                        <tr key={rowKey} className="border-b border-border last:border-b-0">
+                          {section.field_order.map((fieldId) => {
+                            const cell = map.get(fieldId);
+                            if (!cell) {
+                              return (
+                                <td key={fieldId} className="px-3 py-2 text-muted-foreground">
+                                  —
+                                </td>
+                              );
+                            }
+                            const reason = cellReason(cell);
                             return (
-                              <td key={fieldId} className="px-3 py-2 text-muted-foreground">
-                                —
+                              <td
+                                key={fieldId}
+                                className="px-3 py-2 tabular-nums"
+                                title={reason ?? cell.exact_value ?? undefined}
+                              >
+                                <span>{cell.display}</span>
+                                {reason && (
+                                  <span className="ml-1.5 text-muted-foreground">({reason})</span>
+                                )}
                               </td>
                             );
-                          }
-                          const reason = cellReason(cell);
-                          return (
-                            <td
-                              key={fieldId}
-                              className="px-3 py-2 tabular-nums"
-                              title={reason ?? cell.exact_value ?? undefined}
-                            >
-                              <span>{cell.display}</span>
-                              {reason && (
-                                <span className="ml-1.5 text-muted-foreground">({reason})</span>
-                              )}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    ))}
+                          })}
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
