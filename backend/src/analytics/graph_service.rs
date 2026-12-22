@@ -257,3 +257,105 @@ fn map_graph_error(err: AnalyticsError, request_id: &RequestId) -> AppError {
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zeo_engine::analytics::calculation::{GRAPH_VERSION, GraphNode, ParamValue};
+    use zeo_engine::analytics::{ColumnType, DatasetColumnSchema, PrecisionStatus};
+
+    #[test]
+    fn override_parameter_and_consent_column_collection() {
+        let base = GraphExecutionRequest {
+            kind: "calculation_graph_v1".to_owned(),
+            workbook_id: "wb1".to_owned(),
+            revision: 1,
+            parameters: vec![
+                BoundParameter {
+                    id: "p_status".to_owned(),
+                    value: ParamValue::String("Delivered".to_owned()),
+                    source_span: None,
+                },
+                BoundParameter {
+                    id: "p_disc".to_owned(),
+                    value: ParamValue::Decimal("0.05".to_owned()),
+                    source_span: None,
+                },
+            ],
+            confirmed_joins: BTreeMap::new(),
+            semantic_policy: SemanticPolicy::default(),
+            proposal: ProposalV1 {
+                version: GRAPH_VERSION,
+                nodes: vec![GraphNode {
+                    id: "src".to_owned(),
+                    inputs: vec![],
+                    op: GraphNodeOp::Source {
+                        sheet_id: "s1".to_owned(),
+                        columns: vec!["c1".to_owned(), "c2".to_owned()],
+                    },
+                }],
+                outputs: vec![],
+                omissions: vec![],
+            },
+        };
+
+        let next = override_graph_parameter(
+            &base,
+            "p_disc",
+            BoundParameter {
+                id: "p_disc".to_owned(),
+                value: ParamValue::Decimal("0.10".to_owned()),
+                source_span: None,
+            },
+        );
+        // Baseline remains immutable; only p_disc changes.
+        assert_eq!(
+            base.parameters[1].value,
+            ParamValue::Decimal("0.05".to_owned())
+        );
+        assert_eq!(
+            next.parameters[1].value,
+            ParamValue::Decimal("0.10".to_owned())
+        );
+        assert_eq!(
+            next.parameters[0].value,
+            ParamValue::String("Delivered".to_owned())
+        );
+
+        let col = |id: &str, status: FormulaColumnStatus| DatasetColumnSchema {
+            id: id.to_owned(),
+            original_name: id.to_owned(),
+            col_type: ColumnType::Decimal,
+            unit: None,
+            currency: None,
+            minor_unit_digits: None,
+            nullable: false,
+            null_count: 0,
+            has_formulas: status != FormulaColumnStatus::None,
+            formula_status: status,
+            precision: PrecisionStatus::Approximate,
+            exact_scale: None,
+            notes: None,
+        };
+        let schemas = vec![DatasetSheetSchema {
+            sheet_id: "s1".to_owned(),
+            sheet_name: "S".to_owned(),
+            range: "A1:B2".to_owned(),
+            row_count: 1,
+            header_row: 1,
+            date_system: "1900".to_owned(),
+            has_formulas: true,
+            formula_cell_count: 2,
+            formula_discrepancy_count: 0,
+            columns: vec![
+                col("c1", FormulaColumnStatus::Verified),
+                col("c2", FormulaColumnStatus::RequiresCacheConsent),
+            ],
+        }];
+        let consent = collect_consent_columns(&base.proposal, &schemas);
+        assert_eq!(
+            consent,
+            BTreeSet::from([("s1".to_owned(), "c2".to_owned())])
+        );
+    }
+}
