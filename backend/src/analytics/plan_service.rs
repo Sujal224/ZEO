@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use zeo_engine::analytics::compiler::compile_plan;
 use zeo_engine::analytics::planner::{
-    PlanningError, PlanningOutcome, PlanningSource, build_schema_only_request, parse_iso_date,
-    plan_analytics_request, validate_proposed_plan,
+    PlanningError, PlanningOutcome, PlanningSource, ValidatedCompositePlan,
+    build_schema_only_request, parse_iso_date, plan_analytics_request, validate_composite_plan,
+    validate_proposed_plan,
 };
 use zeo_engine::analytics::{AnalyticsLimits, AnalyticsPlan, DatasetSheetSchema};
 use zeo_security::{OwnerId, RequestId};
@@ -24,8 +25,9 @@ use crate::repositories::persistence_repo::{self, NewAnalyticsPlan};
 use crate::repositories::{RepoError, documents_repo};
 use crate::state::AppState;
 
-/// Single source of truth for bounded schema-only model planning timeout.
-pub const MODEL_PLAN_TIMEOUT: Duration = Duration::from_secs(10);
+/// Single source of truth for bounded schema-only model planning timeout
+/// (headroom for multi-section composite plans on reasoning models).
+pub const MODEL_PLAN_TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_PLAN_MESSAGE_CHARS: usize = 2_000;
 
 /// Inputs for one bounded schema-only planning fallback call.
@@ -51,6 +53,96 @@ pub(crate) enum ModelPlanOutcome {
     InvalidOutput,
     ValidationFailed,
     Cancelled,
+}
+
+/// Typed outcome for composite multi-section planning fallback calls.
+pub(crate) enum CompositePlanOutcome {
+    Planned(ValidatedCompositePlan),
+    Unavailable,
+    Timeout,
+    InvalidOutput,
+    ValidationFailed,
+    Cancelled,
+}
+
+/// Invoke at most one bounded schema-only composite planning call (never rows, cell values,
+/// formulas, caches, paths, secrets, or column notes), honor cancellation, log sanitized
+/// diagnostics, and independently validate every section.
+pub(crate) async fn propose_and_validate_composite_plan(
+    state: &AppState,
+    input: ModelPlanInput<'_>,
+    cancel: Option<&CancellationToken>,
+) -> CompositePlanOutcome {
+    let safe_req = build_schema_only_request(
+        input.question,
+        Some(input.reference_date),
+        std::slice::from_ref(input.schema),
+        input.prior_plan,
+    )
+    .with_scope(input.dataset_id, input.revision);
+
+    let planner_res = match cancel {
+        Some(token) => tokio::select! {
+            _ = token.cancelled() => return CompositePlanOutcome::Cancelled,
+            res = tokio::time::timeout(
+                MODEL_PLAN_TIMEOUT,
+                state.schema_planner.propose_composite_plan(safe_req),
+            ) => res,
+        },
+        None => {
+            tokio::time::timeout(
+                MODEL_PLAN_TIMEOUT,
+                state.schema_planner.propose_composite_plan(safe_req),
+            )
+            .await
+        }
+    };
+
+    let proposed = match planner_res {
+        Ok(Ok(p)) => p,
+        Ok(Err(PlanningError::Unavailable)) => return CompositePlanOutcome::Unavailable,
+        Ok(Err(PlanningError::Timeout)) | Err(_) => {
+            tracing::warn!(
+                dataset_id = input.dataset_id,
+                revision = input.revision,
+                sheet_id = %input.schema.sheet_id,
+                timeout_secs = MODEL_PLAN_TIMEOUT.as_secs(),
+                "schema-only composite model plan timed out"
+            );
+            return CompositePlanOutcome::Timeout;
+        }
+        Ok(Err(PlanningError::InvalidOutput { reason })) => {
+            tracing::warn!(
+                dataset_id = input.dataset_id,
+                revision = input.revision,
+                sheet_id = %input.schema.sheet_id,
+                reason = %reason,
+                "schema-only composite model plan returned invalid output"
+            );
+            return CompositePlanOutcome::InvalidOutput;
+        }
+    };
+
+    match validate_composite_plan(
+        &proposed,
+        input.dataset_id,
+        input.revision,
+        input.schema,
+        input.limits,
+    ) {
+        Ok(validated) => CompositePlanOutcome::Planned(validated),
+        Err(err) => {
+            tracing::warn!(
+                dataset_id = input.dataset_id,
+                revision = input.revision,
+                sheet_id = %input.schema.sheet_id,
+                error_code = err.error_code(),
+                error = %err,
+                "schema-only composite model plan rejected by safety validator"
+            );
+            CompositePlanOutcome::ValidationFailed
+        }
+    }
 }
 
 /// Invoke at most one bounded schema-only planner call (never rows, cell values, formulas,
