@@ -1,0 +1,786 @@
+# ZEO & ZeoTopia Security Baseline and Requirements Matrix (AstraCyber Phase 00)
+# Independent policy inventory compared against backend/src/app.rs and contracts/openapi.yaml
+# by backend/tests/security_matrix.rs. Runtime enforcement remains in Rust.
+
+version: 1
+policy_version: "2026-12-23-phase-00"
+baseline_commit: "8c6c75c691d6344e8b2887ccf4c76868aabcd29f"
+release_target: "private-single-owner-p0"
+default_reviewer: "owner-application-lead"
+
+trust_boundaries:
+  - id: TB01
+    name: "Owner Browser to HTTPS Edge / Next.js Presentation"
+    from: "untrusted_browser"
+    to: "next_presentation"
+    controls:
+      - "Same-origin HttpOnly/Secure/SameSite=Lax session cookie"
+      - "Strict Markdown/URL/KaTeX/Mermaid rendering without raw HTML"
+      - "Allowlisted header proxy with path-traversal rejection"
+    data_class: "confidential"
+
+  - id: TB02
+    name: "Edge Identity Bridge to Axum Session Establishment"
+    from: "internal_edge_bridge"
+    to: "axum_api"
+    controls:
+      - "HMAC-SHA256 x-zeo-edge-signature with 60s timestamp skew bound"
+      - "Disabled (503) unless ZEO_EDGE_ASSERTION_SECRET is configured"
+      - "External ingress must block /api/v1/session/establish directly"
+    data_class: "restricted"
+
+  - id: TB03
+    name: "Axum API to Operational SQLite (SQLx) and Private Blob Store"
+    from: "axum_api"
+    to: "sqlite_and_blobs"
+    controls:
+      - "OwnerId + active revision predicates on every read and write"
+      - "Opaque validated storage keys and SHA-256 digest verification"
+      - "WAL mode, foreign keys enforced, additive versioned migrations 0001-0005"
+    data_class: "confidential"
+
+  - id: TB04
+    name: "Axum API to ZeoTopia Engine and Sealed Read-Only Snapshots"
+    from: "axum_api"
+    to: "zeo_engine"
+    controls:
+      - "Typed plans and calculation_graph_v1 only; no model-authored SQL"
+      - "PRAGMA query_only=ON, native SQLite authorizer, VM limits, timeout/cancel"
+      - "Formula safety policy (verified vs consent-bound vs blocked)"
+    data_class: "confidential"
+
+  - id: TB05
+    name: "Axum API to Qdrant Vector Store and Embedding Runtime"
+    from: "axum_api"
+    to: "qdrant_and_embedder"
+    controls:
+      - "SQLite remains visibility authority before and after vector search"
+      - "Pinned owner_id, document_id, revision_id, and embedding profile checks"
+      - "Private network only; no public Qdrant exposure"
+    data_class: "confidential"
+
+  - id: TB06
+    name: "Axum API to External Chat and Schema Planner Providers"
+    from: "axum_api"
+    to: "external_ai_provider"
+    controls:
+      - "zeo_security::policy::is_permitted_for_model_egress (chunks or sanitized schema only)"
+      - "Column notes, raw cells, formula text, caches, secrets, and paths stripped"
+      - "ToolPolicy::deny_all() on chat; CitationStreamValidator on output"
+    data_class: "confidential"
+
+# Complete HTTP backend route inventory (30 operations matching backend/src/app.rs and contracts/openapi.yaml).
+routes:
+  - method: GET
+    path: /health
+    principal: public_probe
+    object: service_liveness
+    fields: "status, service, version"
+    mutation: false
+    csrf: false
+    origin_check: false
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: none
+    stride: "DoS"
+    asvs: "V13.1.1"
+    priority: P0
+    status: covered
+    reviewer: "owner-application-lead"
+
+  - method: GET
+    path: /ready
+    principal: public_probe
+    object: component_readiness
+    fields: "status, components.{config,database,knowledge,engine}"
+    mutation: false
+    csrf: false
+    origin_check: false
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: none
+    stride: "InformationDisclosure, DoS"
+    asvs: "V13.1.1"
+    priority: P0
+    status: covered
+    reviewer: "owner-application-lead"
+
+  - method: GET
+    path: /api/v1/openapi.yaml
+    principal: public_contract
+    object: openapi_spec
+    fields: "static_yaml"
+    mutation: false
+    csrf: false
+    origin_check: false
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: none
+    stride: "InformationDisclosure"
+    asvs: "V13.1.1"
+    priority: P0
+    status: covered
+    reviewer: "owner-application-lead"
+
+  - method: GET
+    path: /api/v1/session
+    principal: owner
+    object: session
+    fields: "owner_id, display_name, csrf_token, features"
+    mutation: false
+    csrf: false
+    origin_check: false
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: none
+    stride: "Spoofing, InformationDisclosure"
+    asvs: "V3.2.1, V3.4.1"
+    priority: P0
+    status: covered
+    reviewer: "owner-identity-admin"
+
+  - method: POST
+    path: /api/v1/session/establish
+    principal: internal_edge_bridge
+    object: session
+    fields: "subject, display_name, timestamp -> owner_id, csrf_token, expires_at"
+    mutation: true
+    csrf: false
+    origin_check: false
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: "edge_rate_limit_phase_01"
+    audit_event: "session.establish"
+    stride: "Spoofing, ElevationOfPrivilege"
+    asvs: "V2.1.1, V3.2.1"
+    priority: P0
+    status: covered
+    reviewer: "owner-identity-admin"
+
+  - method: POST
+    path: /api/v1/session/logout
+    principal: owner
+    object: session
+    fields: "revokes_current_session"
+    mutation: true
+    csrf: true
+    origin_check: true
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: "session.logout"
+    stride: "Spoofing, Repudiation"
+    asvs: "V3.3.1, V4.2.2"
+    priority: P0
+    status: covered
+    reviewer: "owner-identity-admin"
+
+  - method: GET
+    path: /api/v1/models
+    principal: owner
+    object: model_catalog
+    fields: "models[]"
+    mutation: false
+    csrf: false
+    origin_check: false
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: none
+    stride: "InformationDisclosure"
+    asvs: "V4.1.1"
+    priority: P0
+    status: covered
+    reviewer: "owner-application-lead"
+
+  - method: GET
+    path: /api/v1/documents
+    principal: owner
+    object: document_list
+    fields: "owner_scoped_active_documents[]"
+    mutation: false
+    csrf: false
+    origin_check: false
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: none
+    stride: "InformationDisclosure"
+    asvs: "V4.1.1, V4.2.1"
+    priority: P0
+    status: covered
+    reviewer: "owner-backend-lead"
+
+  - method: POST
+    path: /api/v1/documents
+    principal: owner
+    object: document
+    fields: "multipart_file -> document_id, revision_id, job_id"
+    mutation: true
+    csrf: true
+    origin_check: true
+    idempotency: required_header
+    body_limit: upload_25mib_plus_64kib
+    quota_budget: "max_upload_bytes, ingestion_queue"
+    audit_event: "document.upload"
+    stride: "Tampering, DoS, ElevationOfPrivilege"
+    asvs: "V12.1.1, V12.2.1, V4.2.2"
+    priority: P0
+    status: covered
+    reviewer: "owner-backend-lead"
+
+  - method: DELETE
+    path: /api/v1/documents/{id}
+    principal: owner
+    object: document
+    fields: "document_id"
+    mutation: true
+    csrf: true
+    origin_check: true
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: "document.delete"
+    stride: "Tampering, Repudiation, InformationDisclosure"
+    asvs: "V4.2.1, V4.2.2, V8.3.4"
+    priority: P0
+    status: covered
+    reviewer: "owner-backend-lead"
+
+  - method: GET
+    path: /api/v1/documents/{id}/status
+    principal: owner
+    object: document_revision
+    fields: "document_id, state, active_revision, latest_job"
+    mutation: false
+    csrf: false
+    origin_check: false
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: none
+    stride: "InformationDisclosure"
+    asvs: "V4.2.1"
+    priority: P0
+    status: covered
+    reviewer: "owner-backend-lead"
+
+  - method: GET
+    path: /api/v1/documents/{id}/schema
+    principal: owner
+    object: workbook_schema
+    fields: "sheets[], columns[], relationships[], warnings[]"
+    mutation: false
+    csrf: false
+    origin_check: false
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: none
+    stride: "InformationDisclosure"
+    asvs: "V4.2.1"
+    priority: P0
+    status: covered
+    reviewer: "owner-engine-lead"
+
+  - method: POST
+    path: /api/v1/documents/{id}/reindex
+    principal: owner
+    object: document_revision
+    fields: "document_id -> job_id, revision_id"
+    mutation: true
+    csrf: true
+    origin_check: true
+    idempotency: required_header
+    body_limit: control_plane_1mib
+    quota_budget: "ingestion_queue"
+    audit_event: "document.reindex"
+    stride: "Tampering, DoS"
+    asvs: "V4.2.1, V4.2.2"
+    priority: P0
+    status: covered
+    reviewer: "owner-backend-lead"
+
+  - method: GET
+    path: /api/v1/jobs/dead-letter
+    principal: owner
+    object: ingestion_job
+    fields: "owner_scoped_dead_letter_jobs[]"
+    mutation: false
+    csrf: false
+    origin_check: false
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: none
+    stride: "InformationDisclosure"
+    asvs: "V4.2.1"
+    priority: P0
+    status: covered
+    reviewer: "owner-backend-lead"
+
+  - method: POST
+    path: /api/v1/jobs/{id}/retry
+    principal: owner
+    object: ingestion_job
+    fields: "job_id -> state"
+    mutation: true
+    csrf: true
+    origin_check: true
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: "ingestion_queue"
+    audit_event: "job.retry"
+    stride: "ElevationOfPrivilege, DoS"
+    asvs: "V4.2.1, V4.2.2"
+    priority: P0
+    status: covered
+    reviewer: "owner-backend-lead"
+
+  - method: POST
+    path: /api/v1/conversations
+    principal: owner
+    object: conversation
+    fields: "title -> conversation_id"
+    mutation: true
+    csrf: true
+    origin_check: true
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: none
+    stride: "Tampering"
+    asvs: "V4.2.1, V4.2.2"
+    priority: P0
+    status: covered
+    reviewer: "owner-backend-lead"
+
+  - method: GET
+    path: /api/v1/conversations
+    principal: owner
+    object: conversation_list
+    fields: "owner_scoped_conversations[]"
+    mutation: false
+    csrf: false
+    origin_check: false
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: none
+    stride: "InformationDisclosure"
+    asvs: "V4.2.1"
+    priority: P0
+    status: covered
+    reviewer: "owner-backend-lead"
+
+  - method: GET
+    path: /api/v1/conversations/{id}
+    principal: owner
+    object: conversation
+    fields: "conversation, messages[], citations[]"
+    mutation: false
+    csrf: false
+    origin_check: false
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: none
+    stride: "InformationDisclosure"
+    asvs: "V4.2.1"
+    priority: P0
+    status: covered
+    reviewer: "owner-backend-lead"
+
+  - method: DELETE
+    path: /api/v1/conversations/{id}
+    principal: owner
+    object: conversation
+    fields: "conversation_id"
+    mutation: true
+    csrf: true
+    origin_check: true
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: none
+    stride: "Tampering"
+    asvs: "V4.2.1, V4.2.2"
+    priority: P0
+    status: covered
+    reviewer: "owner-backend-lead"
+
+  - method: POST
+    path: /api/v1/chat
+    principal: owner
+    object: chat_run
+    fields: "conversation_id, message, source_ids[], selected_sheets[], model -> SSE stream"
+    mutation: true
+    csrf: true
+    origin_check: true
+    idempotency: required_header
+    body_limit: control_plane_1mib
+    quota_budget: "per_owner_active_runs, run_deadline_60s, token_caps"
+    audit_event: "chat.run"
+    stride: "InformationDisclosure, DoS, ElevationOfPrivilege"
+    asvs: "V4.2.1, V4.2.2, V13.2.1"
+    priority: P0
+    status: covered
+    reviewer: "owner-engine-lead"
+
+  - method: POST
+    path: /api/v1/analytics/plan
+    principal: owner
+    object: analytics_plan_preview
+    fields: "dataset_id, revision, sheet_id, question -> validated_plan"
+    mutation: true
+    csrf: true
+    origin_check: true
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: "model_plan_timeout_25s"
+    audit_event: none
+    stride: "InformationDisclosure, Tampering"
+    asvs: "V4.2.1, V4.2.2, V5.1.3"
+    priority: P0
+    status: covered
+    reviewer: "owner-engine-lead"
+
+  - method: POST
+    path: /api/v1/analytics/approvals
+    principal: owner
+    object: formula_approval
+    fields: "plan, confirm_cached_formulas -> approval_id, plan_hash"
+    mutation: true
+    csrf: true
+    origin_check: true
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: "analytics.formula_approved"
+    stride: "Repudiation, ElevationOfPrivilege"
+    asvs: "V4.2.1, V4.2.2"
+    priority: P0
+    status: covered
+    reviewer: "owner-engine-lead"
+
+  - method: POST
+    path: /api/v1/analytics/finance
+    principal: owner
+    object: finance_analysis
+    fields: "dataset_id, revision, sheet_id, request -> verified_metrics"
+    mutation: true
+    csrf: true
+    origin_check: true
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: "query_timeout_5s"
+    audit_event: none
+    stride: "Tampering, DoS"
+    asvs: "V4.2.1, V4.2.2, V5.1.3"
+    priority: P0
+    status: covered
+    reviewer: "owner-engine-lead"
+
+  - method: POST
+    path: /api/v1/analytics/query
+    principal: owner
+    object: analytics_query_or_graph
+    fields: "SingleSheet | Workbook | calculation_graph_v1 -> verified_result"
+    mutation: true
+    csrf: true
+    origin_check: true
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: "query_timeout_5s, graph_limits"
+    audit_event: none
+    stride: "Tampering, InformationDisclosure, DoS, ElevationOfPrivilege"
+    asvs: "V4.2.1, V4.2.2, V5.3.4"
+    priority: P0
+    status: covered
+    reviewer: "owner-engine-lead"
+
+  - method: GET
+    path: /api/v1/runs/{id}
+    principal: owner
+    object: chat_run
+    fields: "run_id, state, answer, usage, sources[]"
+    mutation: false
+    csrf: false
+    origin_check: false
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: none
+    stride: "InformationDisclosure"
+    asvs: "V4.2.1"
+    priority: P0
+    status: covered
+    reviewer: "owner-backend-lead"
+
+  - method: POST
+    path: /api/v1/runs/{id}/cancel
+    principal: owner
+    object: chat_run
+    fields: "run_id -> state"
+    mutation: true
+    csrf: true
+    origin_check: true
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: "run.cancel"
+    stride: "Repudiation, DoS"
+    asvs: "V4.2.1, V4.2.2"
+    priority: P0
+    status: covered
+    reviewer: "owner-backend-lead"
+
+  - method: GET
+    path: /api/v1/runs/{id}/sources/{ref}
+    principal: owner
+    object: citation_source
+    fields: "source_ref, status, excerpt_or_unavailable"
+    mutation: false
+    csrf: false
+    origin_check: false
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: none
+    stride: "InformationDisclosure"
+    asvs: "V4.2.1"
+    priority: P0
+    status: covered
+    reviewer: "owner-backend-lead"
+
+  - method: GET
+    path: /api/v1/runs/{id}/results/{result}
+    principal: owner
+    object: analytics_result
+    fields: "result_id, plan_hash, columns[], rows[], provenance"
+    mutation: false
+    csrf: false
+    origin_check: false
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: none
+    stride: "InformationDisclosure"
+    asvs: "V4.2.1"
+    priority: P0
+    status: covered
+    reviewer: "owner-backend-lead"
+
+  - method: GET
+    path: /api/v1/assets/{id}
+    principal: owner
+    object: stored_asset
+    fields: "binary_payload_with_nosniff"
+    mutation: false
+    csrf: false
+    origin_check: false
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: none
+    stride: "InformationDisclosure, Tampering"
+    asvs: "V4.2.1, V12.5.1"
+    priority: P0
+    status: covered
+    reviewer: "owner-backend-lead"
+
+  - method: GET
+    path: /api/v1/metrics
+    principal: owner
+    object: owner_metrics
+    fields: "aggregate_counts_and_tokens_only"
+    mutation: false
+    csrf: false
+    origin_check: false
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: none
+    stride: "InformationDisclosure"
+    asvs: "V4.2.1, V7.1.1"
+    priority: P0
+    status: covered
+    reviewer: "owner-backend-lead"
+
+client_bff_routes:
+  - method: GET
+    path: /api/session
+    source: "frontend/src/app/api/session/route.ts"
+    disposition: "client_only_session_probe"
+    notes: "Returns 200 {live, reason, session} with Cache-Control: no-store. Dev loopback auto-establish is gated on NODE_ENV !== production and loopback Host."
+
+  - method: ALL
+    path: /api/v1/[...path]
+    source: "frontend/src/app/api/v1/[...path]/route.ts"
+    disposition: "client_only_same_origin_proxy"
+    notes: "Forwards allowlisted headers only, rejects path traversal segments, sets redirect: manual, disables SSE buffering."
+
+background_operations:
+  - id: BG01
+    name: "Document ingestion worker loop"
+    source: "backend/src/ingestion_worker.rs"
+    principal: "constrained_worker"
+    controls: "Lease-based claim, format sniffing, archive/worksheet limits, atomic revision publish, dead-letter on exhaustion"
+    priority: P0
+    reviewer: "owner-backend-lead"
+
+  - id: BG02
+    name: "Document deletion cleanup (blobs + Qdrant)"
+    source: "backend/src/routes/documents.rs"
+    principal: "owner_triggered_cleanup"
+    controls: "Tombstones document in SQLite before deleting blob and Qdrant points; off-host deletion ledger planned in Phase 04/05"
+    priority: P0
+    reviewer: "owner-backend-lead"
+
+  - id: BG03
+    name: "SSE chat run lifecycle and cancellation"
+    source: "backend/src/routes/chat.rs"
+    principal: "owner"
+    controls: "Bounded channel, run deadline, CancellationToken propagation, atomic run finalization"
+    priority: P0
+    reviewer: "owner-engine-lead"
+
+external_destinations:
+  - id: EXT01
+    name: "Qdrant REST vector store"
+    config_keys: "QDRANT_URL, QDRANT_API_KEY"
+    permitted_payload: "Owner-scoped chunk text, embeddings, and point references"
+    trust_rule: "Private network only; SQLite re-authorizes every returned hit"
+
+  - id: EXT02
+    name: "Embedding inference runtime"
+    config_keys: "EMBED_BASE_URL, EMBED_MODEL, EMBED_PROFILE_ID"
+    permitted_payload: "Chunk text and query text for embedding vectors"
+    trust_rule: "Pinned profile dimensions; no credentials or unrelated documents"
+
+  - id: EXT03
+    name: "Chat and schema-only planner provider"
+    config_keys: "CHAT_BASE_URL, CHAT_MODEL, CHAT_API_KEY"
+    permitted_payload: "Quoted authorized chunks (chat) or sanitized sheet/column schema without notes/rows (planner)"
+    trust_rule: "Server-owned HTTPS URL only; no raw spreadsheet rows, formulas, caches, or secrets"
+
+migrations:
+  - id: "0001_foundation.sql"
+    scope: "owners, sessions, conversations, messages, documents, revisions, jobs, runs, usage, audit_events"
+  - id: "0002_qdrant_primary_knowledge.sql"
+    scope: "Moves chunk text storage to Qdrant and links citations to point IDs"
+  - id: "0003_workbook_discovery.sql"
+    scope: "Multi-sheet workbooks and worksheet metadata"
+  - id: "0004_formula_metadata_and_approvals.sql"
+    scope: "Private formula cell metadata and owner+revision+plan_hash cache approvals"
+  - id: "0005_analytics_persistence.sql"
+    scope: "Persisted analytics plans, provenance, and sheet relationships"
+
+requirements_matrix:
+  - id: R01
+    priority: P0
+    requirement: "Inventory routes and privileged actions, classify data and assign risks"
+    asvs: "V1.1.2, V13.1.1"
+    stride: "All"
+    gate: G01
+    lead: "Application lead"
+    phase: "00"
+  - id: R02
+    priority: P0
+    requirement: "Single-owner OIDC, administrator MFA and session revocation"
+    asvs: "V2.1.1, V3.2.1, V3.3.1"
+    stride: "Spoofing"
+    gate: G02
+    lead: "Identity administrator"
+    phase: "01"
+  - id: R03
+    priority: P0
+    requirement: "Current owner, revision and lease enforcement through release of data"
+    asvs: "V4.1.1, V4.2.1, V4.2.2"
+    stride: "InformationDisclosure, ElevationOfPrivilege"
+    gate: G03
+    lead: "Backend lead"
+    phase: "02"
+  - id: R04
+    priority: P0
+    requirement: "Typed contracts, inert output, redacted secrets and protected storage"
+    asvs: "V5.1.3, V8.3.4, V14.4.1"
+    stride: "Tampering, InformationDisclosure"
+    gate: G04
+    lead: "Web and backend leads"
+    phase: "03, 04"
+  - id: R05
+    priority: P0
+    requirement: "Server-only AI permissions, minimal payloads and evidence verification"
+    asvs: "V4.1.5, V5.1.3"
+    stride: "ElevationOfPrivilege, InformationDisclosure"
+    gate: G05
+    lead: "Engine lead"
+    phase: "06"
+  - id: R06
+    priority: P0
+    requirement: "Isolated parsing, consent, SQL and precise calculations"
+    asvs: "V5.3.4, V12.1.1, V12.2.1"
+    stride: "Tampering, DoS"
+    gate: G06
+    lead: "Engine lead"
+    phase: "07"
+  - id: R07
+    priority: P0
+    requirement: "Bounded work and spend reservations"
+    asvs: "V11.1.4, V13.2.1"
+    stride: "DoS"
+    gate: G07
+    lead: "Backend lead"
+    phase: "08"
+  - id: R08
+    priority: P0
+    requirement: "Protected builds, signed images, dependency review and rollback set"
+    asvs: "V14.2.1"
+    stride: "Tampering"
+    gate: G08
+    lead: "Release operator"
+    phase: "10"
+  - id: R09
+    priority: P0
+    requirement: "Restricted containers, OCI access and private service routing"
+    asvs: "V14.1.1"
+    stride: "ElevationOfPrivilege, InformationDisclosure"
+    gate: G09
+    lead: "Cloud administrator"
+    phase: "09, 11"
+  - id: R10
+    priority: P0
+    requirement: "Correlated audit, incident ownership and tested notification"
+    asvs: "V7.1.1, V7.2.1"
+    stride: "Repudiation"
+    gate: G10
+    lead: "Operator"
+    phase: "12"
+  - id: R11
+    priority: P0
+    requirement: "Matched recovery, deletion ledger and rollback"
+    asvs: "V8.3.4"
+    stride: "Tampering, InformationDisclosure"
+    gate: G11
+    lead: "Recovery operator"
+    phase: "05, 11"
+  - id: R12
+    priority: P0
+    requirement: "Explicit release decision, residual risk and expiry records"
+    asvs: "V1.1.2"
+    stride: "Repudiation"
+    gate: G12
+    lead: "Owner"
+    phase: "14"
+
+unresolved_assumptions:
+  - "Single-owner OIDC issuer, immutable subject, and MFA custody are undecided (Phase 01)."
+  - "OCI region, shape, private client route (VPN), and monthly spending cap are undecided (Phase 11)."
+  - "Off-host encrypted backup destination, retention policy, and deletion ledger storage are undecided (Phase 04/05)."
+  - "calculation_graph_v1 is exposed on POST /api/v1/analytics/query, while POST /api/v1/analytics/approvals currently accepts single-sheet AnalyticsPlan only and contracts/openapi.yaml does not yet document calculation_graph_v1."
+  - "frontend/tests/ is gitignored locally; CI test sourcing must be decided before Phase 10."

@@ -1,0 +1,77 @@
+# ZEO Release Evidence Record Template (AstraCyber Phase 00 / Phase 14)
+# Copy and populate one redacted record per release candidate. Never include secrets,
+# raw prompts, private documents, or production credentials.
+
+release_id: "TBD"
+commit_sha: "TBD"
+policy_version: "2026-12-23-phase-00"
+environment: "local-disposable | oci-staging | oci-private-prod"
+recorded_at_utc: "TBD"
+fixture_set: "synthetic-only"
+owner: "TBD"
+reviewer: "TBD"
+
+toolchains:
+  rustc: "TBD"
+  cargo: "TBD"
+  node: "TBD"
+  pnpm: "TBD"
+
+artifact_digests:
+  backend_image: "TBD"
+  frontend_image: "TBD"
+  qdrant_image: "TBD"
+  openapi_sha256: "TBD"
+  security_matrix_sha256: "TBD"
+
+gates:
+  G01_inventory_and_build:
+    status: "pending" # pass | fail | pending | blocked
+    evidence_pointer: "backend/tests/security_matrix.rs"
+    skipped_reason: null
+  G02_identity:
+    status: "pending"
+    evidence_pointer: null
+    skipped_reason: "Phase 01 OIDC bridge not yet implemented"
+  G03_ownership:
+    status: "pending"
+    evidence_pointer: "backend/tests/security_matrix.rs"
+    skipped_reason: null
+  G04_data_and_web:
+    status: "pending"
+    evidence_pointer: null
+    skipped_reason: "Phase 03-04 pending"
+  G05_ai_authority:
+    status: "pending"
+    evidence_pointer: null
+    skipped_reason: "Phase 06 pending"
+  G06_analytics:
+    status: "pending"
+    evidence_pointer: null
+    skipped_reason: "Phase 07 process isolation pending"
+  G07_resource_enforcement:
+    status: "pending"
+    evidence_pointer: null
+    skipped_reason: "Phase 08 pending"
+  G08_supply_chain:
+    status: "pending"
+    evidence_pointer: null
+    skipped_reason: "Phase 10 pending"
+  G09_infrastructure:
+    status: "pending"
+    evidence_pointer: null
+    skipped_reason: "Phase 09/11 pending"
+  G10_detection:
+    status: "pending"
+    evidence_pointer: null
+    skipped_reason: "Phase 12 pending"
+  G11_recovery:
+    status: "pending"
+    evidence_pointer: null
+    skipped_reason: "Phase 05/11 pending"
+  G12_human_decision:
+    status: "hold"
+    decision: "hold"
+    residual_risks: []
+    signed_by: null
+    signed_at_utc: null
