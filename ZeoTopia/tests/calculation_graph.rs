@@ -737,3 +737,270 @@ p4,Gamma,50
     ));
     Ok(())
 }
+
+#[tokio::test]
+async fn phase_3_review_regressions_node_ref_policy_mul_unit_and_corrupted_sidecar() -> TestResult {
+    let (_bytes, scope) = build_case_a_fixture(CASE_A_ORDERS_CSV, PRODUCTS_CSV).await?;
+
+    // 1. Fabricated field_ref.node_id must be rejected statically.
+    let mut bad_ref = case_a_proposal();
+    if let GraphNodeOp::Derive { fields } = &mut bad_ref.nodes[6].op {
+        fields[0].expr = Expr::Binary {
+            op: BinaryOp::Sub,
+            left: Box::new(Expr::Field {
+                field_ref: FieldRef {
+                    node_id: "ghost_node".to_owned(),
+                    field_id: "revenue".to_owned(),
+                },
+            }),
+            right: Box::new(Expr::Field {
+                field_ref: FieldRef {
+                    node_id: "grp_cat".to_owned(),
+                    field_id: "cost".to_owned(),
+                },
+            }),
+        };
+    }
+    assert!(matches!(
+        validate_graph(
+            bad_ref,
+            scope.clone(),
+            delivered_param(),
+            SemanticPolicy::default(),
+            GraphLimits::default(),
+        ),
+        Err(AnalyticsError::InvalidPlan { .. })
+    ));
+
+    // 2. SemanticPolicy { currency_strict: false } propagates into Filter predicates.
+    let mut mixed_scope = scope.clone();
+    mixed_scope.sheets[0].columns[3].currency = Some("INR".to_owned());
+    mixed_scope.sheets[1].columns[2].currency = Some("USD".to_owned());
+    let mut pred_prop = case_a_proposal();
+    pred_prop.nodes.insert(
+        4,
+        GraphNode {
+            id: "flt_mixed".to_owned(),
+            inputs: vec!["join_prod".to_owned()],
+            op: GraphNodeOp::Filter {
+                predicate: Predicate::Compare {
+                    op: CompareOp::Gt,
+                    left: Box::new(Expr::Binary {
+                        op: BinaryOp::Add,
+                        left: Box::new(Expr::Column {
+                            sheet_id: "s1".to_owned(),
+                            column_id: "c4".to_owned(),
+                        }),
+                        right: Box::new(Expr::Column {
+                            sheet_id: "s2".to_owned(),
+                            column_id: "c3".to_owned(),
+                        }),
+                    }),
+                    right: Box::new(Expr::Column {
+                        sheet_id: "s1".to_owned(),
+                        column_id: "c4".to_owned(),
+                    }),
+                },
+            },
+        },
+    );
+    pred_prop.nodes[5].inputs = vec!["flt_mixed".to_owned()];
+    assert!(
+        validate_graph(
+            pred_prop.clone(),
+            mixed_scope.clone(),
+            delivered_param(),
+            SemanticPolicy {
+                currency_strict: true,
+                enforce_complete_lookup: true,
+            },
+            GraphLimits::default(),
+        )
+        .is_err()
+    );
+    assert!(
+        validate_graph(
+            pred_prop,
+            mixed_scope.clone(),
+            delivered_param(),
+            SemanticPolicy {
+                currency_strict: false,
+                enforce_complete_lookup: true,
+            },
+            GraphLimits::default(),
+        )
+        .is_ok()
+    );
+
+    // 3. Multiplying two unit-bearing columns clears unit (INR * INR != INR).
+    let mut mul_prop = case_a_proposal();
+    mul_prop.nodes[4].op = GraphNodeOp::Map {
+        fields: vec![ComputedFieldDef {
+            field_id: "row_cost".to_owned(),
+            expr: Expr::Binary {
+                op: BinaryOp::Mul,
+                left: Box::new(Expr::Column {
+                    sheet_id: "s1".to_owned(),
+                    column_id: "c4".to_owned(),
+                }),
+                right: Box::new(Expr::Column {
+                    sheet_id: "s2".to_owned(),
+                    column_id: "c3".to_owned(),
+                }),
+            },
+        }],
+    };
+    let mul_graph = validate_graph(
+        mul_prop,
+        mixed_scope,
+        delivered_param(),
+        SemanticPolicy::default(),
+        GraphLimits::default(),
+    )?;
+    assert_eq!(
+        mul_graph
+            .node_schema("map_cost")
+            .and_then(|s| s.fields.get("row_cost"))
+            .and_then(|f| f.unit.as_deref()),
+        None
+    );
+
+    // 4. Units * INR preserves INR.
+    let mut unit_scope = scope.clone();
+    unit_scope.sheets[1].columns[2].currency = Some("INR".to_owned());
+    let case_a_graph = validate_graph(
+        case_a_proposal(),
+        unit_scope,
+        delivered_param(),
+        SemanticPolicy::default(),
+        GraphLimits::default(),
+    )?;
+    assert_eq!(
+        case_a_graph
+            .node_schema("map_cost")
+            .and_then(|s| s.fields.get("row_cost"))
+            .and_then(|f| f.unit.as_deref()),
+        Some("INR")
+    );
+
+    // 5. Join rejects non-source field collision between left and right computed fields.
+    let dup_field_prop = ProposalV1 {
+        version: GRAPH_VERSION,
+        nodes: vec![
+            GraphNode {
+                id: "s_o".to_owned(),
+                inputs: vec![],
+                op: GraphNodeOp::Source {
+                    sheet_id: "s1".to_owned(),
+                    columns: vec!["c2".to_owned(), "c3".to_owned()],
+                },
+            },
+            GraphNode {
+                id: "s_p".to_owned(),
+                inputs: vec![],
+                op: GraphNodeOp::Source {
+                    sheet_id: "s2".to_owned(),
+                    columns: vec!["c1".to_owned(), "c3".to_owned()],
+                },
+            },
+            GraphNode {
+                id: "m_l".to_owned(),
+                inputs: vec!["s_o".to_owned()],
+                op: GraphNodeOp::Map {
+                    fields: vec![ComputedFieldDef {
+                        field_id: "tag".to_owned(),
+                        expr: Expr::Column {
+                            sheet_id: "s1".to_owned(),
+                            column_id: "c3".to_owned(),
+                        },
+                    }],
+                },
+            },
+            GraphNode {
+                id: "m_r".to_owned(),
+                inputs: vec!["s_p".to_owned()],
+                op: GraphNodeOp::Map {
+                    fields: vec![ComputedFieldDef {
+                        field_id: "tag".to_owned(),
+                        expr: Expr::Column {
+                            sheet_id: "s2".to_owned(),
+                            column_id: "c3".to_owned(),
+                        },
+                    }],
+                },
+            },
+            GraphNode {
+                id: "jn".to_owned(),
+                inputs: vec!["m_l".to_owned(), "m_r".to_owned()],
+                op: GraphNodeOp::Join {
+                    join_type: GraphJoinType::Left,
+                    relationship_id: "rel_sku".to_owned(),
+                    missing_lookup: MissingLookupPolicy::AllowNull,
+                },
+            },
+        ],
+        outputs: vec![],
+        omissions: vec![],
+    };
+    assert!(matches!(
+        validate_graph(
+            dup_field_prop,
+            scope,
+            vec![],
+            SemanticPolicy::default(),
+            GraphLimits::default(),
+        ),
+        Err(AnalyticsError::InvalidPlan { .. })
+    ));
+
+    // 6. Corrupted _zeo_exact_tokens sidecar fails loudly instead of falling back to REAL.
+    let tmp_db = std::env::temp_dir().join(format!(
+        "zeo-corrupt-tok-{}.db",
+        uuid::Uuid::new_v4().simple()
+    ));
+    {
+        let conn = rusqlite::Connection::open(&tmp_db)?;
+        conn.execute_batch(
+            "CREATE TABLE s1 (_row_num INTEGER PRIMARY KEY, c1 REAL);
+             INSERT INTO s1 VALUES (2, 0.1);
+             CREATE TABLE _zeo_exact_tokens (sheet_id TEXT, wrong_col TEXT);",
+        )?;
+    }
+    let bad_bytes = std::fs::read(&tmp_db)?;
+    let _ = std::fs::remove_file(&tmp_db);
+    let wb = import_workbook_csv("amt\n0.1\n".as_bytes(), &AnalyticsLimits::default())?;
+    let c_scope = GraphScope {
+        dataset_id: "ds_corrupt".to_owned(),
+        revision: 1,
+        snapshot_digest: "deadbeef".to_owned(),
+        sheets: vec![wb.sheets[0].schema.clone()],
+        confirmed_joins: BTreeMap::new(),
+        formula_approved_cols: BTreeSet::new(),
+    };
+    let c_prop = ProposalV1 {
+        version: GRAPH_VERSION,
+        nodes: vec![GraphNode {
+            id: "src".to_owned(),
+            inputs: vec![],
+            op: GraphNodeOp::Source {
+                sheet_id: "s1".to_owned(),
+                columns: vec!["c1".to_owned()],
+            },
+        }],
+        outputs: vec![],
+        omissions: vec![],
+    };
+    let c_graph = validate_graph(
+        c_prop,
+        c_scope,
+        vec![],
+        SemanticPolicy::default(),
+        GraphLimits::default(),
+    )?;
+    assert!(matches!(
+        execute_graph(&bad_bytes, &c_graph, CancellationToken::new()).await,
+        Err(AnalyticsError::ExecutionFailed { .. })
+    ));
+
+    Ok(())
+}

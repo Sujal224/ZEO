@@ -244,117 +244,81 @@ pub fn execute_group(
             match m_acc {
                 MeasureAccum::CountRows(c) => *c = c.saturating_add(1),
                 MeasureAccum::Count(c) => {
-                    if let Some(expr) = &m_def.expr {
-                        let v = eval_expr(expr, row, params).map_err(|e| {
-                            AnalyticsError::InvalidPlan {
-                                reason: format!("exact error in measure '{}': {e}", m_def.field_id),
-                            }
-                        })?;
-                        if !matches!(v, ExactValue::Missing(_)) {
-                            *c = c.saturating_add(1);
-                        }
+                    if let Some(v) = eval_measure_expr(m_def, row, params)?
+                        && !matches!(v, ExactValue::Missing(_))
+                    {
+                        *c = c.saturating_add(1);
                     }
                 }
                 MeasureAccum::CountDistinct(set) => {
-                    if let Some(expr) = &m_def.expr {
-                        let v = eval_expr(expr, row, params).map_err(|e| {
-                            AnalyticsError::InvalidPlan {
-                                reason: format!("exact error in measure '{}': {e}", m_def.field_id),
-                            }
-                        })?;
-                        if !matches!(v, ExactValue::Missing(_)) {
-                            let sk = ScalarKey::from_exact(&v);
-                            if set.insert(sk) {
-                                total_distinct_entries = total_distinct_entries.saturating_add(1);
-                                if total_distinct_entries > limits.max_distinct_keys {
-                                    return Err(AnalyticsError::LimitExceeded {
-                                        reason: format!(
-                                            "Group node '{node_id}' exceeded max_distinct_keys ({})",
-                                            limits.max_distinct_keys
-                                        ),
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-                MeasureAccum::Sum(slot) => {
-                    if let Some(expr) = &m_def.expr {
-                        let v = eval_expr(expr, row, params).map_err(|e| {
-                            AnalyticsError::InvalidPlan {
-                                reason: format!("exact error in measure '{}': {e}", m_def.field_id),
-                            }
-                        })?;
-                        if let Some(r) =
-                            as_exact_rational(&v).map_err(|e| AnalyticsError::InvalidPlan {
-                                reason: format!("exact error in measure '{}': {e}", m_def.field_id),
-                            })?
-                        {
-                            *slot = Some(match *slot {
-                                Some(prev) => prev.checked_add(r).map_err(|e| {
-                                    AnalyticsError::LimitExceeded {
-                                        reason: format!(
-                                            "overflow summing '{}': {e}",
-                                            m_def.field_id
-                                        ),
-                                    }
-                                })?,
-                                None => r,
+                    if let Some(v) = eval_measure_expr(m_def, row, params)?
+                        && !matches!(v, ExactValue::Missing(_))
+                        && set.insert(ScalarKey::from_exact(&v))
+                    {
+                        total_distinct_entries = total_distinct_entries.saturating_add(1);
+                        if total_distinct_entries > limits.max_distinct_keys {
+                            return Err(AnalyticsError::LimitExceeded {
+                                reason: format!(
+                                    "Group node '{node_id}' exceeded max_distinct_keys ({})",
+                                    limits.max_distinct_keys
+                                ),
                             });
                         }
                     }
                 }
-                MeasureAccum::Avg { sum, count } => {
-                    if let Some(expr) = &m_def.expr {
-                        let v = eval_expr(expr, row, params).map_err(|e| {
-                            AnalyticsError::InvalidPlan {
-                                reason: format!("exact error in measure '{}': {e}", m_def.field_id),
-                            }
-                        })?;
-                        if let Some(r) =
+                MeasureAccum::Sum(slot) => {
+                    if let Some(v) = eval_measure_expr(m_def, row, params)?
+                        && let Some(r) =
                             as_exact_rational(&v).map_err(|e| AnalyticsError::InvalidPlan {
                                 reason: format!("exact error in measure '{}': {e}", m_def.field_id),
                             })?
-                        {
-                            *sum =
-                                sum.checked_add(r)
+                    {
+                        *slot = Some(match *slot {
+                            Some(prev) => {
+                                prev.checked_add(r)
                                     .map_err(|e| AnalyticsError::LimitExceeded {
                                         reason: format!(
-                                            "overflow averaging '{}': {e}",
+                                            "overflow summing '{}': {e}",
                                             m_def.field_id
                                         ),
-                                    })?;
-                            *count = count.saturating_add(1);
-                        }
+                                    })?
+                            }
+                            None => r,
+                        });
+                    }
+                }
+                MeasureAccum::Avg { sum, count } => {
+                    if let Some(v) = eval_measure_expr(m_def, row, params)?
+                        && let Some(r) =
+                            as_exact_rational(&v).map_err(|e| AnalyticsError::InvalidPlan {
+                                reason: format!("exact error in measure '{}': {e}", m_def.field_id),
+                            })?
+                    {
+                        *sum = sum
+                            .checked_add(r)
+                            .map_err(|e| AnalyticsError::LimitExceeded {
+                                reason: format!("overflow averaging '{}': {e}", m_def.field_id),
+                            })?;
+                        *count = count.saturating_add(1);
                     }
                 }
                 MeasureAccum::Min(slot) => {
-                    if let Some(expr) = &m_def.expr {
-                        let v = eval_expr(expr, row, params).map_err(|e| {
-                            AnalyticsError::InvalidPlan {
-                                reason: format!("exact error in measure '{}': {e}", m_def.field_id),
-                            }
-                        })?;
-                        if !matches!(v, ExactValue::Missing(_)) {
-                            let sk = ScalarKey::from_exact(&v);
-                            if slot.as_ref().is_none_or(|prev| sk < *prev) {
-                                *slot = Some(sk);
-                            }
+                    if let Some(v) = eval_measure_expr(m_def, row, params)?
+                        && !matches!(v, ExactValue::Missing(_))
+                    {
+                        let sk = ScalarKey::from_exact(&v);
+                        if slot.as_ref().is_none_or(|prev| sk < *prev) {
+                            *slot = Some(sk);
                         }
                     }
                 }
                 MeasureAccum::Max(slot) => {
-                    if let Some(expr) = &m_def.expr {
-                        let v = eval_expr(expr, row, params).map_err(|e| {
-                            AnalyticsError::InvalidPlan {
-                                reason: format!("exact error in measure '{}': {e}", m_def.field_id),
-                            }
-                        })?;
-                        if !matches!(v, ExactValue::Missing(_)) {
-                            let sk = ScalarKey::from_exact(&v);
-                            if slot.as_ref().is_none_or(|prev| sk > *prev) {
-                                *slot = Some(sk);
-                            }
+                    if let Some(v) = eval_measure_expr(m_def, row, params)?
+                        && !matches!(v, ExactValue::Missing(_))
+                    {
+                        let sk = ScalarKey::from_exact(&v);
+                        if slot.as_ref().is_none_or(|prev| sk > *prev) {
+                            *slot = Some(sk);
                         }
                     }
                 }
@@ -406,6 +370,21 @@ pub fn execute_group(
         rows: out_rows,
         selection_meta: None,
     })
+}
+
+fn eval_measure_expr(
+    m_def: &MeasureDef,
+    row: &GraphRow,
+    params: &BTreeMap<String, BoundParameter>,
+) -> Result<Option<ExactValue>, AnalyticsError> {
+    let Some(expr) = &m_def.expr else {
+        return Ok(None);
+    };
+    eval_expr(expr, row, params)
+        .map(Some)
+        .map_err(|e| AnalyticsError::InvalidPlan {
+            reason: format!("exact error in measure '{}': {e}", m_def.field_id),
+        })
 }
 
 fn lookup_key_value(row: &GraphRow, key: &str) -> ExactValue {

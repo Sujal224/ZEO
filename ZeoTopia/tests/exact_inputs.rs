@@ -681,3 +681,19 @@ fn build_minimal_xlsx_with_float_and_formula() -> TestResult<Vec<u8>> {
     zip.finish()?;
     Ok(buf.into_inner())
 }
+
+#[test]
+fn exact_rational_cmp_handles_huge_denominators_without_overflow() -> TestResult {
+    let huge = 1_i128 << 80;
+    let a = ExactRational::new(huge, 3)?;
+    let b = ExactRational::new(5, huge)?;
+    assert_eq!(a.checked_cmp(b)?, std::cmp::Ordering::Greater);
+    assert_eq!(b.checked_cmp(a)?, std::cmp::Ordering::Less);
+
+    let neg_a = ExactRational::new(-huge, 3)?;
+    let neg_b = ExactRational::new(-5, huge)?;
+    assert_eq!(neg_a.checked_cmp(neg_b)?, std::cmp::Ordering::Less);
+    assert_eq!(neg_b.checked_cmp(neg_a)?, std::cmp::Ordering::Greater);
+    assert_eq!(a.checked_cmp(a)?, std::cmp::Ordering::Equal);
+    Ok(())
+}
