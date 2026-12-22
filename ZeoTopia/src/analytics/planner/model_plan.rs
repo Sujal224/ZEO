@@ -87,12 +87,90 @@ pub struct ProposedModelPlan {
     pub assumptions: Vec<String>,
 }
 
+/// Hard cap on independent query sections executed from one composite chat prompt.
+pub const MAX_COMPOSITE_SECTIONS: usize = 6;
+
+/// Visual layout hint for one section inside a composite multi-metric answer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SectionVisualKind {
+    #[default]
+    Auto,
+    Kpi,
+    Ranking,
+    Bar,
+    Line,
+    Table,
+}
+
+/// One proposed sub-analysis inside a composite multi-metric response.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompositeSectionPlan {
+    pub title: String,
+    #[serde(default)]
+    pub visual: SectionVisualKind,
+    pub plan: AnalyticsPlan,
+}
+
+/// Multi-section proposal returned by a schema-only planner for composite prompts
+/// combining KPI totals, distinct counts, derived ratios, and top-N rankings in one turn.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProposedCompositePlan {
+    #[serde(default)]
+    pub sections: Vec<CompositeSectionPlan>,
+    /// Backward-compatible single-plan fallback if `sections` is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<AnalyticsPlan>,
+    #[serde(default)]
+    pub assumptions: Vec<String>,
+    /// Requested items that could not be safely mapped to visible columns.
+    #[serde(default)]
+    pub omitted: Vec<String>,
+}
+
+/// One independently validated section ready for safe compilation and execution.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValidatedCompositeSection {
+    pub title: String,
+    pub visual: SectionVisualKind,
+    pub plan: AnalyticsPlan,
+}
+
+/// Validated composite plan returned by `validate_composite_plan`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValidatedCompositePlan {
+    pub sections: Vec<ValidatedCompositeSection>,
+    pub assumptions: Vec<String>,
+    pub omitted: Vec<String>,
+}
+
 /// Provider-neutral port for ONE bounded schema-only planning call.
 pub trait SchemaOnlyPlannerPort: std::fmt::Debug + Send + Sync {
     fn propose_plan<'a>(
         &'a self,
         request: SchemaOnlyPlanRequest,
     ) -> PlannerFuture<'a, ProposedModelPlan>;
+
+    /// Propose a multi-section composite plan (defaults to wrapping `propose_plan`
+    /// so single-plan adapters and existing tests remain 100% compatible).
+    fn propose_composite_plan<'a>(
+        &'a self,
+        request: SchemaOnlyPlanRequest,
+    ) -> PlannerFuture<'a, ProposedCompositePlan> {
+        Box::pin(async move {
+            let single = self.propose_plan(request).await?;
+            Ok(ProposedCompositePlan {
+                sections: vec![CompositeSectionPlan {
+                    title: "Summary".to_owned(),
+                    visual: SectionVisualKind::Auto,
+                    plan: single.plan,
+                }],
+                plan: None,
+                assumptions: single.assumptions,
+                omitted: Vec::new(),
+            })
+        })
+    }
 }
 
 /// Default planner used when no model planner adapter is configured.
@@ -296,6 +374,36 @@ pub fn validate_proposed_plan(
     }
 
     let mut predicate_count = 0usize;
+    for measure in &plan.measures {
+        if let Some(filter) = &measure.filter {
+            validate_flat_filter(filter, &col_map)?;
+            predicate_count += 1;
+        }
+    }
+    for derived in &plan.derived_metrics {
+        if plan.derived_metrics.len() > limits.max_measures {
+            return Err(AnalyticsError::InvalidPlan {
+                reason: "proposed plan exceeds derived metric limit".to_owned(),
+            });
+        }
+        if !is_safe_alias(&derived.alias) || !projected_aliases.insert(derived.alias.clone()) {
+            return Err(AnalyticsError::InvalidPlan {
+                reason: "proposed derived metric alias is invalid or duplicate".to_owned(),
+            });
+        }
+        if derived.decimals > 6 {
+            return Err(AnalyticsError::InvalidPlan {
+                reason: "proposed derived metric decimals out of bounds".to_owned(),
+            });
+        }
+        if !measure_aliases.contains(&derived.left_alias)
+            || !measure_aliases.contains(&derived.right_alias)
+        {
+            return Err(AnalyticsError::InvalidPlan {
+                reason: "proposed derived metric must reference base measure aliases".to_owned(),
+            });
+        }
+    }
     for filter in &plan.filters {
         validate_flat_filter(filter, &col_map)?;
         predicate_count += 1;
@@ -322,6 +430,98 @@ pub fn validate_proposed_plan(
     }
 
     Ok(plan)
+}
+
+/// Validate each proposed section independently (fail-closed per section).
+/// Returns `Ok` if at least one section passes all safety checks; skipped sections
+/// are recorded transparently in `omitted` so partial valid answers still succeed.
+pub fn validate_composite_plan(
+    proposed: &ProposedCompositePlan,
+    authorized_dataset_id: &str,
+    authorized_revision: u32,
+    authorized_sheet: &DatasetSheetSchema,
+    limits: &AnalyticsLimits,
+) -> Result<ValidatedCompositePlan, AnalyticsError> {
+    let raw_sections: Vec<CompositeSectionPlan> = if !proposed.sections.is_empty() {
+        proposed
+            .sections
+            .iter()
+            .take(MAX_COMPOSITE_SECTIONS)
+            .cloned()
+            .collect()
+    } else if let Some(single) = &proposed.plan {
+        vec![CompositeSectionPlan {
+            title: "Summary".to_owned(),
+            visual: SectionVisualKind::Auto,
+            plan: single.clone(),
+        }]
+    } else {
+        return Err(AnalyticsError::InvalidPlan {
+            reason: "composite proposal contains no sections".to_owned(),
+        });
+    };
+
+    let mut valid_sections = Vec::with_capacity(raw_sections.len());
+    let mut omitted: Vec<String> = proposed
+        .omitted
+        .iter()
+        .map(|s| s.trim().chars().take(180).collect::<String>())
+        .filter(|s| !s.is_empty())
+        .take(8)
+        .collect();
+
+    for section in raw_sections {
+        let title: String = section.title.trim().chars().take(80).collect();
+        let display_title = if title.is_empty() {
+            "Analysis".to_owned()
+        } else {
+            title
+        };
+        let wrapped = ProposedModelPlan {
+            plan: section.plan,
+            assumptions: Vec::new(),
+        };
+        match validate_proposed_plan(
+            &wrapped,
+            authorized_dataset_id,
+            authorized_revision,
+            authorized_sheet,
+            limits,
+        ) {
+            Ok(plan) => valid_sections.push(ValidatedCompositeSection {
+                title: display_title,
+                visual: section.visual,
+                plan,
+            }),
+            Err(_) => {
+                if omitted.len() < 8 {
+                    omitted.push(format!(
+                        "Skipped \"{display_title}\" because it did not pass schema validation."
+                    ));
+                }
+            }
+        }
+    }
+
+    if valid_sections.is_empty() {
+        return Err(AnalyticsError::InvalidPlan {
+            reason: "no proposed sections passed safety validation".to_owned(),
+        });
+    }
+
+    let assumptions: Vec<String> = proposed
+        .assumptions
+        .iter()
+        .map(|s| s.trim().chars().take(180).collect::<String>())
+        .filter(|s| !s.is_empty())
+        .take(12)
+        .collect();
+
+    Ok(ValidatedCompositePlan {
+        sections: valid_sections,
+        assumptions,
+        omitted,
+    })
 }
 
 fn validate_flat_filter(

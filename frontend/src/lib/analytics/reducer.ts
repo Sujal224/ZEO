@@ -66,6 +66,15 @@ export function reduceAssistantStreamEvent(
       };
     }
 
+    case "analytics.composite":
+      return {
+        message: {
+          ...message,
+          compositeDashboard: event,
+        },
+        effects: { scrollToBottom: true },
+      };
+
     case "analysis.plan":
       return {
         message: {

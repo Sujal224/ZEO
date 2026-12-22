@@ -3,6 +3,7 @@ import { consumeSseStream, type SseParseCallbacks } from "./sse";
 import {
   CitationRefSchema,
   TablePayloadSchema,
+  AnalyticsCompositeEventSchema,
   ChartSpecSchema,
   SheetRelationshipSchema,
   FinancialMetricSchema,
@@ -208,6 +209,7 @@ export const ApiMessageRecordSchema = z.object({
     table: TablePayloadSchema.optional(),
     chart: z.object({ result_id: z.string(), spec: ChartSpecSchema }).nullable().optional(),
     financial_summary: z.record(z.string(), z.unknown()).optional(),
+    composite: AnalyticsCompositeEventSchema.nullable().optional(),
     sensitivity: SensitivityTableSchema.nullable().optional(),
   })).default([]),
   created_at: z.string(),

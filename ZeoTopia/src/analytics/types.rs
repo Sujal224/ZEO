@@ -128,12 +128,61 @@ pub enum MeasureOp {
 }
 
 /// One measure aggregation in a typed analytics plan.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MeasureSpec {
     #[serde(default)]
     pub column: Option<String>,
     pub op: MeasureOp,
     pub alias: String,
+    /// Optional row-level condition for filtered aggregates (e.g. `wins` where `result = 'Win'`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<FilterSpec>,
+}
+
+/// Arithmetic operator allowed on two projected measure aliases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DerivedOp {
+    Divide,
+    Add,
+    Subtract,
+    Multiply,
+}
+
+/// Reporting format hint for a derived metric (rounding occurs at the presentation boundary).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DerivedFormat {
+    Number,
+    Percent,
+    Ratio,
+}
+
+/// Post-aggregation derived metric computed safely from two projected measure aliases
+/// (e.g., `win_rate = wins / total_matches`, `kd_ratio = total_kills / total_deaths`).
+///
+/// Division uses `NULLIF(CAST(right AS REAL), 0.0)` so zero denominators return `NULL`
+/// rather than `Inf`, `NaN`, or fabricated zeros.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DerivedMetricSpec {
+    pub alias: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub left_alias: String,
+    pub op: DerivedOp,
+    pub right_alias: String,
+    #[serde(default = "default_derived_format")]
+    pub format: DerivedFormat,
+    #[serde(default = "default_derived_decimals")]
+    pub decimals: u8,
+}
+
+fn default_derived_format() -> DerivedFormat {
+    DerivedFormat::Ratio
+}
+
+fn default_derived_decimals() -> u8 {
+    2
 }
 
 /// Allowed filter operators.
@@ -254,6 +303,8 @@ pub struct AnalyticsPlan {
     pub dimensions: Vec<DimensionSpec>,
     #[serde(default)]
     pub measures: Vec<MeasureSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived_metrics: Vec<DerivedMetricSpec>,
     #[serde(default)]
     pub filters: Vec<FilterSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

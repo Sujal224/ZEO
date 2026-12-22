@@ -381,7 +381,7 @@ async fn compound_filters_relative_periods_ranking_having_followups_and_schema_o
     let p_json = read_json(p_resp).await?;
     assert_eq!(p_json["status"], "planned");
     assert_eq!(p_json["source"], "local");
-    // Local planning resolved cleanly — model MUST NOT have been called!
+    // Local planning resolved cleanly â€” model MUST NOT have been called!
     assert_eq!(mock_planner.calls.load(Ordering::SeqCst), 0);
 
     let q_json = read_json(exec_plan(&p_json["plan"]).await?).await?;
@@ -479,7 +479,9 @@ async fn compound_filters_relative_periods_ranking_having_followups_and_schema_o
                 column: Some("c4".to_owned()),
                 op: MeasureOp::Sum,
                 alias: "metric".to_owned(),
+                filter: None,
             }],
+            derived_metrics: vec![],
             filters: vec![FilterSpec {
                 column: "c2".to_owned(),
                 op: FilterOp::Eq,
@@ -494,7 +496,7 @@ async fn compound_filters_relative_periods_ranking_having_followups_and_schema_o
             having: vec![],
             order: vec![],
             limit: 10,
-            // Maliciously request cached formulas — validator MUST force false!
+            // Maliciously request cached formulas â€” validator MUST force false!
             allow_cached_formulas: true,
         },
         assumptions: vec!["Mapped Partner channel prefix".to_owned()],
@@ -539,7 +541,9 @@ async fn compound_filters_relative_periods_ranking_having_followups_and_schema_o
                 column: Some("c4".to_owned()),
                 op: MeasureOp::Sum,
                 alias: "metric".to_owned(),
+                filter: None,
             }],
+            derived_metrics: vec![],
             filters: vec![],
             filter_expr: None,
             having: vec![],
@@ -726,7 +730,9 @@ async fn spreadsheet_chat_gates_formula_disclaimer_and_routes_through_planner()
                 column: Some("c4".to_owned()),
                 op: MeasureOp::Sum,
                 alias: "metric".to_owned(),
+                filter: None,
             }],
+            derived_metrics: vec![],
             filters: vec![FilterSpec {
                 column: "c2".to_owned(),
                 op: FilterOp::Eq,
@@ -762,7 +768,9 @@ async fn spreadsheet_chat_gates_formula_disclaimer_and_routes_through_planner()
                 column: Some("c4".to_owned()),
                 op: MeasureOp::Sum,
                 alias: "metric".to_owned(),
+                filter: None,
             }],
+            derived_metrics: vec![],
             filters: vec![],
             filter_expr: None,
             having: vec![],
@@ -814,6 +822,459 @@ async fn spreadsheet_chat_gates_formula_disclaimer_and_routes_through_planner()
             "Unsupported cached formulas require explicit approval; blocked formulas cannot be queried."
         ),
         "expected formula disclaimer when formula_frame is present, got: {text4}"
+    );
+
+    db.close().await;
+    Ok(())
+}
+
+#[derive(Debug)]
+struct CompositeMockPlanner {
+    response: Mutex<zeo_engine::analytics::planner::ProposedCompositePlan>,
+}
+
+impl SchemaOnlyPlannerPort for CompositeMockPlanner {
+    fn propose_plan<'a>(
+        &'a self,
+        _request: SchemaOnlyPlanRequest,
+    ) -> PlannerFuture<'a, ProposedModelPlan> {
+        Box::pin(async { Err(PlanningError::Unavailable) })
+    }
+
+    fn propose_composite_plan<'a>(
+        &'a self,
+        _request: SchemaOnlyPlanRequest,
+    ) -> PlannerFuture<'a, zeo_engine::analytics::planner::ProposedCompositePlan> {
+        let resp = self
+            .response
+            .lock()
+            .ok()
+            .map(|g| g.clone())
+            .ok_or(PlanningError::Unavailable);
+        Box::pin(async move { resp })
+    }
+}
+
+#[tokio::test]
+async fn composite_multi_metric_ratios_rankings_and_reload_work()
+-> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+    use zeo_engine::analytics::planner::{
+        CompositeSectionPlan, ProposedCompositePlan, SectionVisualKind,
+    };
+    use zeo_engine::analytics::{
+        DerivedFormat, DerivedMetricSpec, DerivedOp, DimensionSpec, DimensionTransform, OrderSpec,
+        SortDirection,
+    };
+
+    let tmp = TempDirGuard::new("zeo-composite");
+    let db = Database::connect(&tmp.sqlite_url(), 4, 5_000).await?;
+    db.migrate().await?;
+
+    let blobs = Arc::new(LocalBlobStore::open(tmp.blob_dir())?);
+    let planner = Arc::new(CompositeMockPlanner {
+        response: Mutex::new(ProposedCompositePlan {
+            sections: vec![],
+            plan: None,
+            assumptions: vec![],
+            omitted: vec![],
+        }),
+    });
+
+    let cfg = Arc::new(config_with(&[
+        ("ZEO_ENV", "test"),
+        ("ZEO_WORKER_MAX_CONCURRENCY", "1"),
+    ])?);
+    let state = AppState::new(
+        Arc::clone(&cfg),
+        Arc::new(UnavailableEngine::default()),
+        DatabaseStatus::Ready,
+        CancellationToken::new(),
+    )
+    .with_database(db.clone())
+    .with_blob_store(Arc::clone(&blobs) as Arc<dyn BlobStore>)
+    .with_knowledge(Arc::new(UnconfiguredKnowledgeStore))
+    .with_embedder(Arc::new(UnconfiguredEmbedder::default()) as Arc<dyn Embedder>)
+    .with_schema_planner(planner.clone());
+
+    let app = build_router(state);
+    let alice = auth_repo::upsert_owner(db.pool(), "oidc|comp", "Composite Owner").await?;
+    let sess = issue_session(&db, alice, 3600)
+        .await
+        .map_err(|e| e.to_string())?;
+    let cookie = format!("zeo_session={}", sess.raw_session_token);
+    let csrf = sess.csrf_token.clone();
+
+    let csv = concat!(
+        "Player ID,Platform,Result,Minutes,Kills,Deaths,Spend\n",
+        "P1,PC,Win,30,12,4,20\n",
+        "P1,PC,Loss,20,6,6,10\n",
+        "P2,Console,Win,25,9,3,15\n",
+        "P3,Switch,Win,15,5,0,5\n"
+    );
+    let boundary = "----zeocomposite";
+    let up = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents")
+                .header("cookie", &cookie)
+                .header(CSRF_HEADER_NAME, &csrf)
+                .header(IDEMPOTENCY_KEY_HEADER, "idem-comp-upload-1")
+                .header(
+                    "content-type",
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(multipart_body(
+                    boundary,
+                    "sessions.csv",
+                    csv.as_bytes(),
+                )))?,
+        )
+        .await?;
+    assert_eq!(up.status(), StatusCode::ACCEPTED);
+    let doc_id = read_json(up).await?["document_id"]
+        .as_str()
+        .ok_or("missing doc_id")?
+        .to_owned();
+
+    let step = process_next_job(
+        &db,
+        Arc::clone(&blobs) as Arc<dyn BlobStore>,
+        Arc::new(UnconfiguredKnowledgeStore),
+        Arc::new(UnconfiguredEmbedder::default()) as Arc<dyn Embedder>,
+        &IngestionLimits::default(),
+    )
+    .await?;
+    assert!(matches!(step, WorkerStepResult::Published { .. }));
+
+    let schema_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/documents/{doc_id}/schema"))
+                .header("cookie", &cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(schema_resp.status(), StatusCode::OK);
+    let schema_json = read_json(schema_resp).await?;
+    let ds_id = schema_json["sheets"][0]["dataset_id"]
+        .as_str()
+        .ok_or("missing dataset_id")?
+        .to_owned();
+    let rev = schema_json["sheets"][0]["revision"]
+        .as_u64()
+        .or_else(|| schema_json["revision"].as_u64())
+        .unwrap_or(1) as u32;
+
+    if let Ok(mut guard) = planner.response.lock() {
+        *guard = ProposedCompositePlan {
+            sections: vec![
+                CompositeSectionPlan {
+                    title: "Overview".to_owned(),
+                    visual: SectionVisualKind::Kpi,
+                    plan: AnalyticsPlan {
+                        dataset_id: ds_id.clone(),
+                        revision: rev,
+                        sheet_id: "s1".to_owned(),
+                        dimensions: vec![],
+                        measures: vec![
+                            MeasureSpec {
+                                column: Some("c7".to_owned()),
+                                op: MeasureOp::Sum,
+                                alias: "total_spend".to_owned(),
+                                filter: None,
+                            },
+                            MeasureSpec {
+                                column: Some("c1".to_owned()),
+                                op: MeasureOp::DistinctCount,
+                                alias: "unique_players".to_owned(),
+                                filter: None,
+                            },
+                            MeasureSpec {
+                                column: Some("c4".to_owned()),
+                                op: MeasureOp::Avg,
+                                alias: "avg_minutes".to_owned(),
+                                filter: None,
+                            },
+                            MeasureSpec {
+                                column: None,
+                                op: MeasureOp::RowCount,
+                                alias: "total_matches".to_owned(),
+                                filter: None,
+                            },
+                            MeasureSpec {
+                                column: None,
+                                op: MeasureOp::RowCount,
+                                alias: "wins".to_owned(),
+                                filter: Some(FilterSpec {
+                                    column: "c3".to_owned(),
+                                    op: FilterOp::Eq,
+                                    value: Some(FilterValue::Text("Win".to_owned())),
+                                }),
+                            },
+                            MeasureSpec {
+                                column: Some("c5".to_owned()),
+                                op: MeasureOp::Sum,
+                                alias: "total_kills".to_owned(),
+                                filter: None,
+                            },
+                            MeasureSpec {
+                                column: Some("c6".to_owned()),
+                                op: MeasureOp::Sum,
+                                alias: "total_deaths".to_owned(),
+                                filter: None,
+                            },
+                        ],
+                        derived_metrics: vec![
+                            DerivedMetricSpec {
+                                alias: "win_rate".to_owned(),
+                                label: Some("Win rate".to_owned()),
+                                left_alias: "wins".to_owned(),
+                                op: DerivedOp::Divide,
+                                right_alias: "total_matches".to_owned(),
+                                format: DerivedFormat::Percent,
+                                decimals: 1,
+                            },
+                            DerivedMetricSpec {
+                                alias: "kd_ratio".to_owned(),
+                                label: Some("K/D ratio".to_owned()),
+                                left_alias: "total_kills".to_owned(),
+                                op: DerivedOp::Divide,
+                                right_alias: "total_deaths".to_owned(),
+                                format: DerivedFormat::Ratio,
+                                decimals: 2,
+                            },
+                        ],
+                        filters: vec![],
+                        filter_expr: None,
+                        having: vec![],
+                        order: vec![],
+                        limit: 10,
+                        allow_cached_formulas: false,
+                    },
+                },
+                CompositeSectionPlan {
+                    title: "Top 2 players by kills".to_owned(),
+                    visual: SectionVisualKind::Ranking,
+                    plan: AnalyticsPlan {
+                        dataset_id: ds_id.clone(),
+                        revision: rev,
+                        sheet_id: "s1".to_owned(),
+                        dimensions: vec![DimensionSpec {
+                            column: "c1".to_owned(),
+                            transform: DimensionTransform::Identity,
+                        }],
+                        measures: vec![MeasureSpec {
+                            column: Some("c5".to_owned()),
+                            op: MeasureOp::Sum,
+                            alias: "total_kills".to_owned(),
+                            filter: None,
+                        }],
+                        derived_metrics: vec![],
+                        filters: vec![],
+                        filter_expr: None,
+                        having: vec![],
+                        order: vec![OrderSpec {
+                            field: "total_kills".to_owned(),
+                            direction: SortDirection::Desc,
+                        }],
+                        limit: 2,
+                        allow_cached_formulas: false,
+                    },
+                },
+                CompositeSectionPlan {
+                    title: "Platforms by win rate".to_owned(),
+                    visual: SectionVisualKind::Ranking,
+                    plan: AnalyticsPlan {
+                        dataset_id: ds_id.clone(),
+                        revision: rev,
+                        sheet_id: "s1".to_owned(),
+                        dimensions: vec![DimensionSpec {
+                            column: "c2".to_owned(),
+                            transform: DimensionTransform::Identity,
+                        }],
+                        measures: vec![
+                            MeasureSpec {
+                                column: None,
+                                op: MeasureOp::RowCount,
+                                alias: "matches".to_owned(),
+                                filter: None,
+                            },
+                            MeasureSpec {
+                                column: None,
+                                op: MeasureOp::RowCount,
+                                alias: "wins".to_owned(),
+                                filter: Some(FilterSpec {
+                                    column: "c3".to_owned(),
+                                    op: FilterOp::Eq,
+                                    value: Some(FilterValue::Text("Win".to_owned())),
+                                }),
+                            },
+                            MeasureSpec {
+                                column: Some("c5".to_owned()),
+                                op: MeasureOp::Sum,
+                                alias: "kills".to_owned(),
+                                filter: None,
+                            },
+                            MeasureSpec {
+                                column: Some("c6".to_owned()),
+                                op: MeasureOp::Sum,
+                                alias: "deaths".to_owned(),
+                                filter: None,
+                            },
+                        ],
+                        derived_metrics: vec![
+                            DerivedMetricSpec {
+                                alias: "win_rate".to_owned(),
+                                label: Some("Win rate".to_owned()),
+                                left_alias: "wins".to_owned(),
+                                op: DerivedOp::Divide,
+                                right_alias: "matches".to_owned(),
+                                format: DerivedFormat::Percent,
+                                decimals: 1,
+                            },
+                            DerivedMetricSpec {
+                                alias: "kd_ratio".to_owned(),
+                                label: Some("K/D".to_owned()),
+                                left_alias: "kills".to_owned(),
+                                op: DerivedOp::Divide,
+                                right_alias: "deaths".to_owned(),
+                                format: DerivedFormat::Ratio,
+                                decimals: 2,
+                            },
+                        ],
+                        filters: vec![],
+                        filter_expr: None,
+                        having: vec![],
+                        order: vec![OrderSpec {
+                            field: "win_rate".to_owned(),
+                            direction: SortDirection::Desc,
+                        }],
+                        limit: 5,
+                        allow_cached_formulas: false,
+                    },
+                },
+            ],
+            plan: None,
+            assumptions: vec!["Mapped revenue to Spend column".to_owned()],
+            omitted: vec!["Retention cohort requires a signup date column.".to_owned()],
+        };
+    }
+
+    let cv = zeo_backend::repositories::conversations_repo::create_conversation(
+        db.pool(),
+        alice,
+        Some("Composite"),
+    )
+    .await?;
+
+    let chat_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/chat")
+                .header("cookie", &cookie)
+                .header(CSRF_HEADER_NAME, &csrf)
+                .header(IDEMPOTENCY_KEY_HEADER, "idem-composite-1")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "conversation_id": cv.id,
+                        "message": "Analyze total spend, unique players, avg minutes, win rate, K/D ratio, top 2 players by kills, platform win rate, and retention cohort",
+                        "source_ids": [doc_id],
+                        "mode": "analytics",
+                        "output": ["text", "citations", "table", "chart"]
+                    })
+                    .to_string(),
+                ))?,
+        )
+        .await?;
+    assert_eq!(chat_resp.status(), StatusCode::OK);
+    let raw_sse = String::from_utf8(chat_resp.into_body().collect().await?.to_bytes().to_vec())?;
+    let events: Vec<Value> = raw_sse
+        .lines()
+        .filter_map(|l| l.strip_prefix("data:"))
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let comp = events
+        .iter()
+        .find(|e| e["type"] == "analytics.composite")
+        .ok_or("missing analytics.composite SSE event")?;
+    let kpis = comp["kpis"].as_array().ok_or("missing kpis array")?;
+    assert!(
+        kpis.iter()
+            .any(|k| k["label"] == "Unique Players" && k["formatted"] == "3"),
+        "expected unique players = 3, got: {kpis:?}"
+    );
+    assert!(
+        kpis.iter()
+            .any(|k| k["label"] == "Win rate" && k["formatted"] == "75.0%"),
+        "expected win rate = 75.0% (3/4), got: {kpis:?}"
+    );
+    assert!(
+        kpis.iter()
+            .any(|k| k["label"] == "K/D ratio" && k["formatted"] == "2.46×"),
+        "expected K/D = 2.46× (32/13), got: {kpis:?}"
+    );
+
+    let sections = comp["sections"].as_array().ok_or("missing sections")?;
+    assert_eq!(sections.len(), 2);
+    let top_players = sections[0]["rank_items"]
+        .as_array()
+        .ok_or("missing rank_items")?;
+    assert_eq!(top_players.len(), 2);
+    assert_eq!(top_players[0]["label"], "P1");
+    assert_eq!(top_players[0]["formatted"], "18");
+
+    let platform_rows = sections[1]["table"]["rows"]
+        .as_array()
+        .ok_or("missing platform rows")?;
+    let switch_row = platform_rows
+        .iter()
+        .find(|r| r["c2"] == "Switch")
+        .ok_or("missing Switch row")?;
+    assert!(
+        switch_row["kd_ratio"].is_null(),
+        "expected NULL kd_ratio for 0 deaths"
+    );
+
+    let done = events
+        .iter()
+        .find(|e| e["type"] == "run.completed")
+        .ok_or("missing run.completed")?;
+    assert_eq!(done["outcome"], "partial");
+
+    let reload = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/conversations/{}", cv.id))
+                .header("cookie", &cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(reload.status(), StatusCode::OK);
+    let reload_json = read_json(reload).await?;
+    let assistant_msg = reload_json["messages"]
+        .as_array()
+        .ok_or("missing messages")?
+        .iter()
+        .find(|m| m["role"] == "assistant")
+        .ok_or("missing assistant message")?;
+    assert_eq!(
+        assistant_msg["citations"].as_array().map(Vec::len),
+        Some(1),
+        "expected exactly 1 S1 citation on reload"
+    );
+    assert!(
+        assistant_msg["reports"].as_array().is_some_and(|rs| rs
+            .iter()
+            .any(|r| r["composite"]["type"] == "analytics.composite")),
+        "expected persisted composite dashboard on reload"
     );
 
     db.close().await;

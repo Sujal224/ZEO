@@ -184,7 +184,9 @@ fn sales_2026_quarter_plan(dataset_id: &str) -> AnalyticsPlan {
             column: Some("c2".to_owned()),
             op: MeasureOp::Sum,
             alias: "revenue_paise".to_owned(),
+            filter: None,
         }],
+        derived_metrics: vec![],
         filters: vec![
             FilterSpec {
                 column: "c1".to_owned(),

@@ -17,8 +17,8 @@ use zeo_engine::{
     EngineRequest, OutcomeKind, OutputKind,
     analytics::{
         AnalyticsLimits, DatasetSheetSchema,
-        planner::{PlanningOutcome, plan_analytics_request},
-        result::render,
+        planner::{PlanningOutcome, SectionVisualKind, plan_analytics_request},
+        result::{ExecutedCompositeSection, render, render_composite},
         workbook::{SheetCandidate, SheetSelection, resolve_visible_sheet},
     },
 };
@@ -27,7 +27,9 @@ use zeo_security::RequestId;
 use super::finance_service::{
     FinancialAnalysisRequest, detect_chat_financial_spec, run_financial_analysis,
 };
-use super::plan_service::{ModelPlanInput, ModelPlanOutcome, propose_and_validate_model_plan};
+use super::plan_service::{
+    CompositePlanOutcome, ModelPlanInput, propose_and_validate_composite_plan,
+};
 use super::query_service::execute_plan;
 
 pub(crate) struct Answer {
@@ -398,7 +400,7 @@ pub(crate) async fn answer(
             assumptions,
         } => (*plan, assumptions),
         PlanningOutcome::NeedsClarification { message } => {
-            let outcome = propose_and_validate_model_plan(
+            let outcome = propose_and_validate_composite_plan(
                 state,
                 ModelPlanInput {
                     question,
@@ -413,17 +415,17 @@ pub(crate) async fn answer(
             )
             .await;
 
-            match outcome {
-                ModelPlanOutcome::Planned { plan, assumptions } => (*plan, assumptions),
-                ModelPlanOutcome::Cancelled => return Err(()),
-                ModelPlanOutcome::Unavailable => {
+            let composite = match outcome {
+                CompositePlanOutcome::Planned(c) => c,
+                CompositePlanOutcome::Cancelled => return Err(()),
+                CompositePlanOutcome::Unavailable => {
                     return Ok(clarify_with_formula_note(
                         message,
                         resolved_frame,
                         formula_frame,
                     ));
                 }
-                ModelPlanOutcome::Timeout => {
+                CompositePlanOutcome::Timeout => {
                     return Ok(clarify_with_formula_note(
                         "The planning assistant timed out. Please rephrase with explicit column names."
                             .to_owned(),
@@ -431,7 +433,7 @@ pub(crate) async fn answer(
                         formula_frame,
                     ));
                 }
-                ModelPlanOutcome::InvalidOutput => {
+                CompositePlanOutcome::InvalidOutput => {
                     return Ok(clarify_with_formula_note(
                         "The planning assistant returned an invalid plan. Please rephrase with explicit column names."
                             .to_owned(),
@@ -439,7 +441,7 @@ pub(crate) async fn answer(
                         formula_frame,
                     ));
                 }
-                ModelPlanOutcome::ValidationFailed => {
+                CompositePlanOutcome::ValidationFailed => {
                     return Ok(clarify_with_formula_note(
                         "The proposed plan failed safety validation. Please clarify your question using visible column names."
                             .to_owned(),
@@ -447,6 +449,215 @@ pub(crate) async fn answer(
                         formula_frame,
                     ));
                 }
+            };
+
+            let is_legacy_single = composite.sections.len() == 1
+                && composite.omitted.is_empty()
+                && composite.sections[0].plan.measures.len() == 1
+                && composite.sections[0].plan.derived_metrics.is_empty()
+                && composite.sections[0].plan.measures[0].alias == "metric";
+
+            if is_legacy_single {
+                let first = &composite.sections[0];
+                (first.plan.clone(), composite.assumptions)
+            } else {
+                // Execute every validated section safely (multi-metric KPIs, ratios, distinct counts, top-N rankings).
+                let mut executed_results = Vec::with_capacity(composite.sections.len());
+                let mut meta: Vec<(
+                    &str,
+                    SectionVisualKind,
+                    &zeo_engine::analytics::AnalyticsPlan,
+                )> = Vec::with_capacity(composite.sections.len());
+
+                for sec in &composite.sections {
+                    if cancel.is_cancelled() {
+                        return Err(());
+                    }
+                    match execute_plan(
+                        state,
+                        owner,
+                        RequestId::generate(),
+                        sec.plan.clone(),
+                        cancel.clone(),
+                    )
+                    .await
+                    {
+                        Ok(res) => {
+                            meta.push((sec.title.as_str(), sec.visual, &sec.plan));
+                            executed_results.push(res);
+                        }
+                        Err(_) => {
+                            tracing::warn!(
+                                dataset_id = %ds.dataset_id,
+                                revision = doc.revision_number,
+                                sheet_id = %ds.sheet_id,
+                                section = %sec.title,
+                                "composite analytics section execution failed"
+                            );
+                        }
+                    }
+                }
+
+                if executed_results.is_empty() {
+                    return Ok(clarify_with_formula_note(
+                        "I couldn't run those calculations against this sheet. Please try naming the specific columns."
+                            .to_owned(),
+                        resolved_frame,
+                        formula_frame,
+                    ));
+                }
+
+                let exec_refs: Vec<ExecutedCompositeSection<'_>> = meta
+                    .iter()
+                    .zip(executed_results.iter())
+                    .map(|((title, visual, p), res)| ExecutedCompositeSection {
+                        title,
+                        visual: *visual,
+                        plan: p,
+                        result: res,
+                    })
+                    .collect();
+
+                let rendered = render_composite(
+                    schema,
+                    &exec_refs,
+                    &composite.assumptions,
+                    &composite.omitted,
+                );
+                let run = req.scope.run_id.to_string();
+                let reference = if mixed { "S100" } else { "S1" };
+                let primary_result = &executed_results[0];
+                let citation = json!({
+                    "type": "citation",
+                    "ref": reference,
+                    "source_id": doc.document_id,
+                    "revision": doc.revision_number,
+                    "label": doc.display_name,
+                    "locator": format!("{} · {} · Revision {}", schema.sheet_name, schema.range, doc.revision_number),
+                    "excerpt": rendered.summary,
+                    "result_id": primary_result.result_id,
+                });
+
+                let formula_status = if schema.formula_cell_count > 0 {
+                    "verified"
+                } else {
+                    "none"
+                };
+                let assumptions_json =
+                    serde_json::to_string(&composite.assumptions).unwrap_or_else(|_| "[]".into());
+
+                for (idx, ((_title, _visual, sec_plan), sec_res)) in
+                    meta.iter().zip(executed_results.iter()).enumerate()
+                {
+                    let (ref res_id, ref report_json) = rendered.section_reports[idx];
+                    let src_ref = if idx == 0 {
+                        reference.to_owned()
+                    } else {
+                        format!("{reference}_{}", idx + 1)
+                    };
+                    let row_locator = if idx == 0 {
+                        citation.to_string()
+                    } else {
+                        json!({ "result_id": res_id }).to_string()
+                    };
+                    runs_repo::record_run_source(
+                        pool,
+                        NewRunSource {
+                            owner_id: owner,
+                            run_id: &run,
+                            source_ref: &src_ref,
+                            document_id: &doc.document_id,
+                            revision_id: &doc.revision_id,
+                            chunk_id: None,
+                            qdrant_point_id: None,
+                            result: Some((res_id, report_json)),
+                            locator_json: &row_locator,
+                            evidence_hash: &sha256_hex(rendered.summary.as_bytes()),
+                        },
+                    )
+                    .await
+                    .map_err(|_| ())?;
+
+                    let plan_json = serde_json::to_string(sec_plan).unwrap_or_else(|_| "{}".into());
+                    let warnings_json =
+                        serde_json::to_string(&sec_res.warnings).unwrap_or_else(|_| "[]".into());
+                    let plan_id = persistence_repo::save_analytics_plan(
+                        pool,
+                        NewAnalyticsPlan {
+                            owner_id: owner,
+                            conversation_id: None,
+                            run_id: Some(&run),
+                            document_id: &doc.document_id,
+                            revision_id: &doc.revision_id,
+                            dataset_id: &ds.dataset_id,
+                            sheet_id: &ds.sheet_id,
+                            revision_number: doc.revision_number,
+                            plan_hash: &sec_res.plan_hash,
+                            compiler_version: &sec_res.compiler_version,
+                            plan_json: &plan_json,
+                            assumptions_json: &assumptions_json,
+                            warnings_json: &warnings_json,
+                            formula_status,
+                        },
+                    )
+                    .await
+                    .ok();
+                    let prov_json = json!({
+                        "sheet_id": ds.sheet_id,
+                        "sheet_name": ds.sheet_name,
+                        "sheet_range": schema.range,
+                        "plan_hash": sec_res.plan_hash,
+                        "compiler_version": sec_res.compiler_version,
+                        "rows_matched": sec_res.rows_matched,
+                        "truncated": sec_res.truncated,
+                        "warnings": sec_res.warnings,
+                    })
+                    .to_string();
+                    let _ = persistence_repo::save_result_provenance(
+                        pool,
+                        NewResultProvenance {
+                            result_id: &sec_res.result_id,
+                            owner_id: owner,
+                            run_id: &run,
+                            document_id: &doc.document_id,
+                            revision_id: &doc.revision_id,
+                            plan_id: plan_id.as_deref(),
+                            sheet_id: &ds.sheet_id,
+                            sheet_range: Some(&schema.range),
+                            plan_hash: &sec_res.plan_hash,
+                            compiler_version: &sec_res.compiler_version,
+                            formula_status,
+                            rows_matched: sec_res.rows_matched,
+                            excluded_subtotals: 0,
+                            missing_values_excluded: 0,
+                            warnings_json: &warnings_json,
+                            provenance_json: &prov_json,
+                        },
+                    )
+                    .await;
+                }
+
+                let mut frames = vec![resolved_frame];
+                if let Some(fw) = formula_frame {
+                    frames.push(fw);
+                }
+                frames.push(citation);
+                frames.push(rendered.dashboard);
+
+                let any_truncated = executed_results.iter().any(|r| r.truncated);
+                let any_rows = executed_results.iter().any(|r| r.rows_matched > 0);
+                return Ok(Answer {
+                    frames,
+                    text: format!("{} [{reference}]", rendered.summary),
+                    outcome: if any_truncated || !composite.omitted.is_empty() {
+                        OutcomeKind::Partial
+                    } else if !any_rows {
+                        OutcomeKind::Abstention
+                    } else {
+                        OutcomeKind::Answer
+                    },
+                    reference: Some(reference.into()),
+                });
             }
         }
     };

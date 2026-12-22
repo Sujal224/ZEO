@@ -13,9 +13,9 @@ pub use cross_sheet::{CompiledWorkbookQuery, compile_workbook_plan, workbook_pla
 use crate::analytics::sql_validator::{AuthorizedSchema, SqlValidationLimits, validate_sql};
 use crate::analytics::{
     AnalyticsError, AnalyticsLimits, AnalyticsPlan, COMPILER_VERSION, ColumnType,
-    DatasetColumnSchema, DatasetSheetSchema, DimensionTransform, FilterExpression, FilterOp,
-    FilterValue, FormulaColumnStatus, HavingPredicate, MeasureOp, ResultColumn, SortDirection,
-    TextMatchMode,
+    DatasetColumnSchema, DatasetSheetSchema, DerivedFormat, DerivedMetricSpec, DerivedOp,
+    DimensionTransform, FilterExpression, FilterOp, FilterSpec, FilterValue, FormulaColumnStatus,
+    HavingPredicate, MeasureOp, ResultColumn, SortDirection, TextMatchMode,
 };
 use crate::util::sha256_hex;
 
@@ -85,6 +85,11 @@ pub fn compile_plan(
             reason: "too many measures".to_owned(),
         });
     }
+    if plan.derived_metrics.len() > limits.max_measures {
+        return Err(AnalyticsError::InvalidPlan {
+            reason: "too many derived metrics".to_owned(),
+        });
+    }
     if plan.filters.len() > limits.max_filters {
         return Err(AnalyticsError::InvalidPlan {
             reason: "too many filters".to_owned(),
@@ -100,9 +105,13 @@ pub fn compile_plan(
         schema.columns.iter().map(|c| (c.id.as_str(), c)).collect();
 
     let mut select_exprs: Vec<String> = Vec::new();
+    let mut inner_aliases: Vec<String> = Vec::new();
     let mut group_positions: Vec<String> = Vec::new();
     let mut output_columns: Vec<ResultColumn> = Vec::new();
     let mut allowed_order_fields: BTreeSet<String> = BTreeSet::new();
+    let mut measure_aliases: BTreeSet<String> = BTreeSet::new();
+    let mut params: Vec<BoundParam> = Vec::new();
+    let mut predicate_count: usize = 0;
     let mut formula_usage = FormulaUsage::default();
 
     for (idx, dim) in plan.dimensions.iter().enumerate() {
@@ -159,6 +168,7 @@ pub fn compile_plan(
         }
 
         select_exprs.push(format!("{expr} AS {alias}"));
+        inner_aliases.push(alias.clone());
         group_positions.push((idx + 1).to_string());
         output_columns.push(ResultColumn {
             key: alias.clone(),
@@ -185,14 +195,26 @@ pub fn compile_plan(
             });
         }
 
+        let filter_cond = if let Some(filter) = &measure.filter {
+            predicate_count = predicate_count.saturating_add(1);
+            Some(compile_measure_filter(
+                filter,
+                &col_map,
+                &mut formula_usage,
+                &mut params,
+            )?)
+        } else {
+            None
+        };
+
         let (expr, col_type_str, currency, digits, label) = match measure.op {
-            MeasureOp::RowCount => (
-                "COUNT(*)".to_owned(),
-                "integer",
-                None,
-                None,
-                measure.alias.clone(),
-            ),
+            MeasureOp::RowCount => {
+                let sql_expr = match filter_cond {
+                    Some(cond) => format!("SUM(CASE WHEN {cond} THEN 1 ELSE 0 END)"),
+                    None => "COUNT(*)".to_owned(),
+                };
+                (sql_expr, "integer", None, None, measure.alias.clone())
+            }
             MeasureOp::NonNullCount => {
                 let col_id =
                     measure
@@ -203,13 +225,11 @@ pub fn compile_plan(
                         })?;
                 let col = lookup_col(&col_map, col_id)?;
                 formula_usage.record(col);
-                (
-                    format!("COUNT({})", col.id),
-                    "integer",
-                    None,
-                    None,
-                    measure.alias.clone(),
-                )
+                let sql_expr = match filter_cond {
+                    Some(cond) => format!("COUNT(CASE WHEN {cond} THEN {} ELSE NULL END)", col.id),
+                    None => format!("COUNT({})", col.id),
+                };
+                (sql_expr, "integer", None, None, measure.alias.clone())
             }
             MeasureOp::DistinctCount => {
                 let col_id =
@@ -221,13 +241,16 @@ pub fn compile_plan(
                         })?;
                 let col = lookup_col(&col_map, col_id)?;
                 formula_usage.record(col);
-                (
-                    format!("COUNT(DISTINCT {})", col.id),
-                    "integer",
-                    None,
-                    None,
-                    measure.alias.clone(),
-                )
+                let sql_expr = match filter_cond {
+                    Some(cond) => {
+                        format!(
+                            "COUNT(DISTINCT CASE WHEN {cond} THEN {} ELSE NULL END)",
+                            col.id
+                        )
+                    }
+                    None => format!("COUNT(DISTINCT {})", col.id),
+                };
+                (sql_expr, "integer", None, None, measure.alias.clone())
             }
             MeasureOp::Sum | MeasureOp::Avg | MeasureOp::Min | MeasureOp::Max => {
                 let col_id =
@@ -258,8 +281,12 @@ pub fn compile_plan(
                 } else {
                     sqlite_result_type(col.col_type)
                 };
+                let inner_arg = match filter_cond {
+                    Some(cond) => format!("CASE WHEN {cond} THEN {} ELSE NULL END", col.id),
+                    None => col.id.clone(),
+                };
                 (
-                    format!("{fn_name}({})", col.id),
+                    format!("{fn_name}({inner_arg})"),
                     out_type,
                     col.currency.clone(),
                     col.minor_unit_digits,
@@ -269,6 +296,8 @@ pub fn compile_plan(
         };
 
         select_exprs.push(format!("{expr} AS {}", measure.alias));
+        inner_aliases.push(measure.alias.clone());
+        measure_aliases.insert(measure.alias.clone());
         output_columns.push(ResultColumn {
             key: measure.alias.clone(),
             label,
@@ -280,6 +309,7 @@ pub fn compile_plan(
 
     // Always append exact group row count (rows_matched) and non-null count for the first numeric measure.
     select_exprs.push("COUNT(*) AS _rows_matched".to_owned());
+    inner_aliases.push("_rows_matched".to_owned());
     output_columns.push(ResultColumn {
         key: "rows_matched".to_owned(),
         label: "rows_matched".to_owned(),
@@ -299,6 +329,7 @@ pub fn compile_plan(
         }
     }) {
         select_exprs.push(format!("COUNT({first_val_col}) AS _amounts_counted"));
+        inner_aliases.push("_amounts_counted".to_owned());
         output_columns.push(ResultColumn {
             key: "amounts_counted".to_owned(),
             label: "amounts_counted".to_owned(),
@@ -308,13 +339,19 @@ pub fn compile_plan(
         });
     }
 
-    let mut where_clauses = Vec::new();
-    let mut params = Vec::new();
-    let mut predicate_count = 0usize;
-    let mut measure_aliases: BTreeSet<String> = BTreeSet::new();
-    for measure in &plan.measures {
-        measure_aliases.insert(measure.alias.clone());
+    let mut derived_select_exprs: Vec<String> = Vec::with_capacity(plan.derived_metrics.len());
+    for derived in &plan.derived_metrics {
+        let (sql_expr, out_col) = compile_derived_metric(derived, &measure_aliases)?;
+        if !allowed_order_fields.insert(derived.alias.clone()) {
+            return Err(AnalyticsError::InvalidPlan {
+                reason: format!("duplicate projected field alias '{}'", derived.alias),
+            });
+        }
+        derived_select_exprs.push(sql_expr);
+        output_columns.push(out_col);
     }
+
+    let mut where_clauses = Vec::new();
     for filter in &plan.filters {
         predicate_count = predicate_count.saturating_add(1);
         let col = lookup_col(&col_map, &filter.column)?;
@@ -382,24 +419,25 @@ pub fn compile_plan(
     // - Recalculated & verified formula columns execute directly against materialized snapshot values.
     formula_usage.enforce(plan.allow_cached_formulas)?;
 
-    let mut sql = format!(
+    let mut inner_sql = format!(
         "SELECT {} FROM {}",
         select_exprs.join(", "),
         schema.sheet_id
     );
     if !where_clauses.is_empty() {
-        sql.push_str(" WHERE ");
-        sql.push_str(&where_clauses.join(" AND "));
+        inner_sql.push_str(" WHERE ");
+        inner_sql.push_str(&where_clauses.join(" AND "));
     }
     if !group_positions.is_empty() {
-        sql.push_str(" GROUP BY ");
-        sql.push_str(&group_positions.join(", "));
+        inner_sql.push_str(" GROUP BY ");
+        inner_sql.push_str(&group_positions.join(", "));
     }
     if !having_clauses.is_empty() {
-        sql.push_str(" HAVING ");
-        sql.push_str(&having_clauses.join(" AND "));
+        inner_sql.push_str(" HAVING ");
+        inner_sql.push_str(&having_clauses.join(" AND "));
     }
 
+    let mut order_sql = String::new();
     if !plan.order.is_empty() {
         let mut order_parts = Vec::with_capacity(plan.order.len());
         for ord in &plan.order {
@@ -414,12 +452,22 @@ pub fn compile_plan(
             };
             order_parts.push(format!("{} {dir}", ord.field));
         }
-        sql.push_str(" ORDER BY ");
-        sql.push_str(&order_parts.join(", "));
+        order_sql.push_str(" ORDER BY ");
+        order_sql.push_str(&order_parts.join(", "));
     }
 
     // Fetch limit + 1 to detect truncation accurately without lying about completeness.
-    sql.push_str(&format!(" LIMIT {}", u64::from(plan.limit) + 1));
+    let limit_sql = format!(" LIMIT {}", u64::from(plan.limit) + 1);
+    let sql = if derived_select_exprs.is_empty() {
+        format!("{inner_sql}{order_sql}{limit_sql}")
+    } else {
+        let mut outer_fields = inner_aliases;
+        outer_fields.extend(derived_select_exprs);
+        format!(
+            "WITH agg_base AS ({inner_sql}) SELECT {} FROM agg_base{order_sql}{limit_sql}",
+            outer_fields.join(", ")
+        )
+    };
 
     // Build deny-by-default authorization contract from trusted schema metadata.
     let authorized_schema = AuthorizedSchema::empty().with_table(
@@ -776,4 +824,95 @@ fn compile_having_predicate(
         }
     };
     Ok((format!("{} {sql_op} ?", h.field), param))
+}
+
+fn compile_measure_filter(
+    filter: &FilterSpec,
+    col_map: &BTreeMap<&str, &DatasetColumnSchema>,
+    formula_usage: &mut FormulaUsage,
+    params: &mut Vec<BoundParam>,
+) -> Result<String, AnalyticsError> {
+    let col = lookup_col(col_map, &filter.column)?;
+    formula_usage.record(col);
+    match filter.op {
+        FilterOp::IsNull => Ok(format!("{} IS NULL", col.id)),
+        FilterOp::IsNotNull => Ok(format!("{} IS NOT NULL", col.id)),
+        op => {
+            let Some(val) = &filter.value else {
+                return Err(AnalyticsError::InvalidPlan {
+                    reason: "measure filter operator requires a literal value".to_owned(),
+                });
+            };
+            let sql_op = match op {
+                FilterOp::Eq => "=",
+                FilterOp::Ne => "!=",
+                FilterOp::Gt => ">",
+                FilterOp::Gte => ">=",
+                FilterOp::Lt => "<",
+                FilterOp::Lte => "<=",
+                FilterOp::IsNull | FilterOp::IsNotNull => "=",
+            };
+            params.push(coerce_filter_param(val, col.col_type)?);
+            Ok(format!("{} {sql_op} ?", col.id))
+        }
+    }
+}
+
+fn compile_derived_metric(
+    derived: &DerivedMetricSpec,
+    measure_aliases: &BTreeSet<String>,
+) -> Result<(String, ResultColumn), AnalyticsError> {
+    if !is_safe_alias(&derived.alias) {
+        return Err(AnalyticsError::InvalidPlan {
+            reason: "derived metric alias must match [a-z][a-z0-9_]{0,63}".to_owned(),
+        });
+    }
+    if derived.decimals > 6 {
+        return Err(AnalyticsError::InvalidPlan {
+            reason: "derived metric decimals must be between 0 and 6".to_owned(),
+        });
+    }
+    if !measure_aliases.contains(&derived.left_alias)
+        || !measure_aliases.contains(&derived.right_alias)
+    {
+        return Err(AnalyticsError::InvalidPlan {
+            reason: "derived metric must reference projected base measure aliases".to_owned(),
+        });
+    }
+    let expr = match derived.op {
+        DerivedOp::Divide => format!(
+            "(CAST({} AS REAL) / NULLIF(CAST({} AS REAL), 0.0))",
+            derived.left_alias, derived.right_alias
+        ),
+        DerivedOp::Add => format!(
+            "(CAST({} AS REAL) + CAST({} AS REAL))",
+            derived.left_alias, derived.right_alias
+        ),
+        DerivedOp::Subtract => format!(
+            "(CAST({} AS REAL) - CAST({} AS REAL))",
+            derived.left_alias, derived.right_alias
+        ),
+        DerivedOp::Multiply => format!(
+            "(CAST({} AS REAL) * CAST({} AS REAL))",
+            derived.left_alias, derived.right_alias
+        ),
+    };
+    let col_type = match derived.format {
+        DerivedFormat::Percent => "percent",
+        DerivedFormat::Ratio => "ratio",
+        DerivedFormat::Number => "decimal",
+    };
+    Ok((
+        format!("{expr} AS {}", derived.alias),
+        ResultColumn {
+            key: derived.alias.clone(),
+            label: derived
+                .label
+                .clone()
+                .unwrap_or_else(|| derived.alias.clone()),
+            col_type: col_type.to_owned(),
+            currency: None,
+            minor_unit_digits: None,
+        },
+    ))
 }

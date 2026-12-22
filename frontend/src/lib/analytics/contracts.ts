@@ -228,3 +228,60 @@ export const AnalysisClarificationEventSchema = z.object({
   relationships: z.array(SheetRelationshipSchema).default([]),
 });
 export type AnalysisClarificationEvent = z.infer<typeof AnalysisClarificationEventSchema>;
+
+export const CompositeKpiSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  formatted: z.string(),
+  kind: z.enum(["money", "percent", "ratio", "integer", "decimal", "text", "undefined"]),
+  formula_note: z.string(),
+  accent: z.boolean().default(false),
+});
+export type CompositeKpi = z.infer<typeof CompositeKpiSchema>;
+
+export const CompositeRankItemSchema = z.object({
+  rank: z.number().int().positive(),
+  label: z.string(),
+  formatted: z.string(),
+  share: z.number().min(0).max(1),
+  secondary: z.string().nullable().optional(),
+});
+export type CompositeRankItem = z.infer<typeof CompositeRankItemSchema>;
+
+export const CompositeSectionSchema = z.object({
+  result_id: z.string(),
+  title: z.string(),
+  visual: z.enum(["auto", "kpi", "ranking", "bar", "line", "table"]),
+  table: TablePayloadSchema,
+  chart: z
+    .object({
+      type: z.literal("chart").optional(),
+      result_id: z.string(),
+      spec: ChartSpecSchema,
+    })
+    .nullable()
+    .optional(),
+  rank_items: z.array(CompositeRankItemSchema).default([]),
+  primary_label: z.string().nullable().optional(),
+  truncated: z.boolean().default(false),
+  provenance: z.string().optional(),
+});
+export type CompositeSection = z.infer<typeof CompositeSectionSchema>;
+
+export const AnalyticsCompositeEventSchema = z.object({
+  v: z.literal(1).optional(),
+  type: z.literal("analytics.composite"),
+  run_id: z.string().optional(),
+  result_id: z.string(),
+  sheet_name: z.string(),
+  sheet_range: z.string(),
+  revision: z.number().int().positive(),
+  rows_matched: z.number().int().nonnegative(),
+  plan_hash: z.string(),
+  compiler_version: z.string(),
+  kpis: z.array(CompositeKpiSchema).default([]),
+  sections: z.array(CompositeSectionSchema).default([]),
+  assumptions: z.array(z.string()).default([]),
+  omitted: z.array(z.string()).default([]),
+});
+export type AnalyticsCompositeEvent = z.infer<typeof AnalyticsCompositeEventSchema>;

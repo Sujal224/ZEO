@@ -19,7 +19,8 @@ use std::time::{Duration, Instant};
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use zeo_engine::analytics::planner::{
-    PlannerFuture, PlanningError, ProposedModelPlan, SchemaOnlyPlanRequest, SchemaOnlyPlannerPort,
+    PlannerFuture, PlanningError, ProposedCompositePlan, ProposedModelPlan, SchemaOnlyPlanRequest,
+    SchemaOnlyPlannerPort,
 };
 use zeo_security::Redacted;
 
@@ -54,6 +55,46 @@ Rules:
 - Never reference columns whose formula_status is "blocked" or "requires_cache_consent".
 - Always set allow_cached_formulas to false.
 - If the question cannot be mapped safely to the provided schema, return invalid/empty measures and dimensions."#;
+
+const COMPOSITE_SYSTEM_PROMPT: &str = r#"You are a schema-only spreadsheet analytics planner.
+You receive ONLY the user's question, optional reference_date, dataset_id/revision scope, optional prior_plan summary, and column schemas (never row data or cell values).
+You can return 1 to 6 independent sections in a single JSON object so multi-metric prompts (KPIs + distinct counts + derived ratios + top-N rankings) execute completely in one turn.
+Respond with ONLY a single raw JSON object (no markdown fences, no commentary) matching:
+{
+  "sections": [
+    {
+      "title": "<short 2-5 word section title>",
+      "visual": "kpi|ranking|bar|line|table",
+      "plan": {
+        "dataset_id": "<exact dataset_id from request>",
+        "revision": <exact integer revision from request>,
+        "sheet_id": "<exact sheet_id from request schema>",
+        "dimensions": [{"column": "<column id>", "transform": "identity|calendar_quarter|calendar_month|calendar_year"}],
+        "measures": [{"column": "<column id or null for row_count>", "op": "sum|avg|min|max|row_count|non_null_count|distinct_count", "alias": "<snake_case_alias>", "filter": {"column": "<col id>", "op": "eq|ne|gt|gte|lt|lte|is_null|is_not_null", "value": <literal or null>}}],
+        "derived_metrics": [{"alias": "<snake_case_alias>", "label": "<Human Label>", "left_alias": "<base measure alias>", "op": "divide|add|subtract|multiply", "right_alias": "<base measure alias>", "format": "percent|ratio|number", "decimals": 1}],
+        "filters": [],
+        "filter_expr": null,
+        "having": [],
+        "order": [{"field": "<projected alias>", "direction": "asc|desc"}],
+        "limit": <integer 1..=100>,
+        "allow_cached_formulas": false
+      }
+    }
+  ],
+  "assumptions": ["<short assumption string>"],
+  "omitted": ["<short note if any requested metric cannot be mapped to visible columns>"]
+}
+Rules:
+- Put scalar overview metrics (totals, averages, distinct counts, conditional counts, derived ratios like win rate or K/D) in ONE section with "visual": "kpi" and "dimensions": [].
+- Use "filter" on a measure ONLY when conditional aggregation is needed (omit "filter" or set null otherwise). Example win rate: measure total_matches (row_count, column null), measure wins (row_count, column null, filter {"column": "<result col>", "op": "eq", "value": "Win"}), derived_metrics win_rate = wins / total_matches with format "percent", decimals 1.
+- Example K/D ratio: measure total_kills (sum), measure total_deaths (sum), derived_metrics kd_ratio = total_kills / total_deaths with format "ratio", decimals 2.
+- Put each requested ranking or breakdown (e.g., "Top 5 players by kills", "Revenue by country", "Win rate by platform") in its own section with "visual": "ranking" (or "bar"/"line" for trends) and matching order + limit.
+- Echo dataset_id, revision, and sheet_id EXACTLY from the request.
+- Use ONLY column ids from sheet_schemas[0].columns. Max 8 measures and 8 derived_metrics per section, max 6 sections total.
+- Map revenue/spend synonyms sensibly (e.g. "Spend (USD)" or "Total (USD)") and state that mapping in "assumptions".
+- Never reference columns whose formula_status is "blocked" or "requires_cache_consent".
+- Always set allow_cached_formulas to false.
+- If a requested metric has no matching column, explain it briefly in "omitted" rather than inventing a column."#;
 
 /// Configuration for `HttpSchemaPlanner`.
 #[derive(Clone)]
@@ -205,156 +246,184 @@ fn is_unavailable_status(status: StatusCode) -> bool {
     status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS
 }
 
-impl SchemaOnlyPlannerPort for HttpSchemaPlanner {
-    fn propose_plan<'a>(
-        &'a self,
-        request: SchemaOnlyPlanRequest,
-    ) -> PlannerFuture<'a, ProposedModelPlan> {
-        Box::pin(async move {
-            let user_payload =
-                serde_json::to_string(&request).map_err(|_| PlanningError::InvalidOutput {
-                    reason: "failed to serialize schema-only planning request".to_owned(),
-                })?;
+impl HttpSchemaPlanner {
+    async fn call_completion(
+        &self,
+        system_prompt: &str,
+        request: &SchemaOnlyPlanRequest,
+    ) -> Result<String, PlanningError> {
+        let user_payload =
+            serde_json::to_string(request).map_err(|_| PlanningError::InvalidOutput {
+                reason: "failed to serialize schema-only planning request".to_owned(),
+            })?;
 
-            let body = PlannerChatRequest {
-                model: &self.config.model,
-                messages: [
-                    PlannerMessage {
-                        role: "system",
-                        content: SYSTEM_PROMPT,
-                    },
-                    PlannerMessage {
-                        role: "user",
-                        content: &user_payload,
-                    },
-                ],
-                stream: false,
-                max_tokens: MAX_OUTPUT_TOKENS,
-                temperature: 0.0,
-            };
+        let body = PlannerChatRequest {
+            model: &self.config.model,
+            messages: [
+                PlannerMessage {
+                    role: "system",
+                    content: system_prompt,
+                },
+                PlannerMessage {
+                    role: "user",
+                    content: &user_payload,
+                },
+            ],
+            stream: false,
+            max_tokens: MAX_OUTPUT_TOKENS,
+            temperature: 0.0,
+        };
 
-            let mut req = self.client.post(&self.endpoint_url).json(&body);
-            if let Some(key) = &self.config.api_key {
-                req = req.bearer_auth(key.expose());
+        let mut req = self.client.post(&self.endpoint_url).json(&body);
+        if let Some(key) = &self.config.api_key {
+            req = req.bearer_auth(key.expose());
+        }
+
+        let deadline = Instant::now() + self.config.timeout;
+        let remaining = || deadline.saturating_duration_since(Instant::now());
+
+        let send_budget = remaining();
+        if send_budget.is_zero() {
+            return Err(PlanningError::Timeout);
+        }
+        let mut response = match tokio::time::timeout(send_budget, req.send()).await {
+            Ok(Ok(resp)) => resp,
+            Ok(Err(err)) => {
+                let (kind, _msg) = classify_reqwest_error("schema_planner", &err);
+                let hint = safe_error_hint(&err);
+                tracing::warn!(
+                    kind,
+                    is_connect = err.is_connect(),
+                    is_timeout = err.is_timeout(),
+                    hint = %hint,
+                    "schema-only planner request failed"
+                );
+                return if err.is_timeout() {
+                    Err(PlanningError::Timeout)
+                } else {
+                    Err(PlanningError::Unavailable)
+                };
             }
-
-            let deadline = Instant::now() + self.config.timeout;
-            let remaining = || deadline.saturating_duration_since(Instant::now());
-
-            let send_budget = remaining();
-            if send_budget.is_zero() {
+            Err(_) => {
+                tracing::warn!(
+                    timeout_secs = self.config.timeout.as_secs(),
+                    "schema-only planner request timed out"
+                );
                 return Err(PlanningError::Timeout);
             }
-            let mut response = match tokio::time::timeout(send_budget, req.send()).await {
-                Ok(Ok(resp)) => resp,
+        };
+
+        let status = response.status();
+        if !status.is_success() {
+            tracing::warn!(
+                status = status.as_u16(),
+                "schema-only planner returned non-success status"
+            );
+            return if is_unavailable_status(status) {
+                Err(PlanningError::Unavailable)
+            } else {
+                Err(PlanningError::InvalidOutput {
+                    reason: format!("planner provider rejected request ({})", status.as_u16()),
+                })
+            };
+        }
+
+        if response
+            .content_length()
+            .is_some_and(|len| len > MAX_RESPONSE_BYTES as u64)
+        {
+            return Err(PlanningError::InvalidOutput {
+                reason: "planner response exceeded safety size cap".to_owned(),
+            });
+        }
+
+        let mut raw_bytes = Vec::with_capacity(
+            response
+                .content_length()
+                .and_then(|len| usize::try_from(len).ok())
+                .map_or(0, |len| len.min(MAX_RESPONSE_BYTES)),
+        );
+        loop {
+            let chunk_budget = remaining();
+            if chunk_budget.is_zero() {
+                return Err(PlanningError::Timeout);
+            }
+            let next = match tokio::time::timeout(chunk_budget, response.chunk()).await {
+                Ok(Ok(chunk)) => chunk,
                 Ok(Err(err)) => {
-                    let (kind, _msg) = classify_reqwest_error("schema_planner", &err);
+                    let (kind, _msg) = classify_reqwest_error("schema_planner body", &err);
                     let hint = safe_error_hint(&err);
-                    tracing::warn!(
-                        kind,
-                        is_connect = err.is_connect(),
-                        is_timeout = err.is_timeout(),
-                        hint = %hint,
-                        "schema-only planner request failed"
-                    );
+                    tracing::warn!(kind, hint = %hint, "schema-only planner body read failed");
                     return if err.is_timeout() {
                         Err(PlanningError::Timeout)
                     } else {
                         Err(PlanningError::Unavailable)
                     };
                 }
-                Err(_) => {
-                    tracing::warn!(
-                        timeout_secs = self.config.timeout.as_secs(),
-                        "schema-only planner request timed out"
-                    );
-                    return Err(PlanningError::Timeout);
-                }
+                Err(_) => return Err(PlanningError::Timeout),
             };
-
-            let status = response.status();
-            if !status.is_success() {
-                tracing::warn!(
-                    status = status.as_u16(),
-                    "schema-only planner returned non-success status"
-                );
-                return if is_unavailable_status(status) {
-                    Err(PlanningError::Unavailable)
-                } else {
-                    Err(PlanningError::InvalidOutput {
-                        reason: format!("planner provider rejected request ({})", status.as_u16()),
-                    })
-                };
-            }
-
-            if response
-                .content_length()
-                .is_some_and(|len| len > MAX_RESPONSE_BYTES as u64)
-            {
+            let Some(chunk) = next else {
+                break;
+            };
+            if raw_bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
                 return Err(PlanningError::InvalidOutput {
                     reason: "planner response exceeded safety size cap".to_owned(),
                 });
             }
+            raw_bytes.extend_from_slice(&chunk);
+        }
 
-            let mut raw_bytes = Vec::with_capacity(
-                response
-                    .content_length()
-                    .and_then(|len| usize::try_from(len).ok())
-                    .map_or(0, |len| len.min(MAX_RESPONSE_BYTES)),
-            );
-            loop {
-                let chunk_budget = remaining();
-                if chunk_budget.is_zero() {
-                    return Err(PlanningError::Timeout);
-                }
-                let next = match tokio::time::timeout(chunk_budget, response.chunk()).await {
-                    Ok(Ok(chunk)) => chunk,
-                    Ok(Err(err)) => {
-                        let (kind, _msg) = classify_reqwest_error("schema_planner body", &err);
-                        let hint = safe_error_hint(&err);
-                        tracing::warn!(kind, hint = %hint, "schema-only planner body read failed");
-                        return if err.is_timeout() {
-                            Err(PlanningError::Timeout)
-                        } else {
-                            Err(PlanningError::Unavailable)
-                        };
-                    }
-                    Err(_) => return Err(PlanningError::Timeout),
-                };
-                let Some(chunk) = next else {
-                    break;
-                };
-                if raw_bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
-                    return Err(PlanningError::InvalidOutput {
-                        reason: "planner response exceeded safety size cap".to_owned(),
-                    });
-                }
-                raw_bytes.extend_from_slice(&chunk);
-            }
+        let envelope: OpenAiCompletionResponse =
+            serde_json::from_slice(&raw_bytes).map_err(|_| PlanningError::InvalidOutput {
+                reason: "planner response was not valid JSON".to_owned(),
+            })?;
 
-            let envelope: OpenAiCompletionResponse =
-                serde_json::from_slice(&raw_bytes).map_err(|_| PlanningError::InvalidOutput {
-                    reason: "planner response was not valid JSON".to_owned(),
-                })?;
+        let content = envelope
+            .choices
+            .into_iter()
+            .find_map(|c| c.message.and_then(|m| m.content))
+            .ok_or_else(|| PlanningError::InvalidOutput {
+                reason: "planner response did not contain completion content".to_owned(),
+            })?;
 
-            let content = envelope
-                .choices
-                .into_iter()
-                .find_map(|c| c.message.and_then(|m| m.content))
-                .ok_or_else(|| PlanningError::InvalidOutput {
-                    reason: "planner response did not contain completion content".to_owned(),
-                })?;
+        let json_text = strip_markdown_fence(&content);
+        if json_text.is_empty() {
+            return Err(PlanningError::InvalidOutput {
+                reason: "planner response content was empty".to_owned(),
+            });
+        }
 
-            let json_text = strip_markdown_fence(&content);
-            if json_text.is_empty() {
-                return Err(PlanningError::InvalidOutput {
-                    reason: "planner response content was empty".to_owned(),
-                });
-            }
+        Ok(json_text.to_owned())
+    }
+}
 
-            serde_json::from_str::<ProposedModelPlan>(json_text).map_err(|_| {
+impl SchemaOnlyPlannerPort for HttpSchemaPlanner {
+    fn propose_plan<'a>(
+        &'a self,
+        request: SchemaOnlyPlanRequest,
+    ) -> PlannerFuture<'a, ProposedModelPlan> {
+        Box::pin(async move {
+            let json_text = self.call_completion(SYSTEM_PROMPT, &request).await?;
+            serde_json::from_str::<ProposedModelPlan>(&json_text).map_err(|_| {
                 PlanningError::InvalidOutput {
                     reason: "planner completion did not match ProposedModelPlan JSON schema"
+                        .to_owned(),
+                }
+            })
+        })
+    }
+
+    fn propose_composite_plan<'a>(
+        &'a self,
+        request: SchemaOnlyPlanRequest,
+    ) -> PlannerFuture<'a, ProposedCompositePlan> {
+        Box::pin(async move {
+            let json_text = self
+                .call_completion(COMPOSITE_SYSTEM_PROMPT, &request)
+                .await?;
+            serde_json::from_str::<ProposedCompositePlan>(&json_text).map_err(|_| {
+                PlanningError::InvalidOutput {
+                    reason: "planner completion did not match ProposedCompositePlan JSON schema"
                         .to_owned(),
                 }
             })
