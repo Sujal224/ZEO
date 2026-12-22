@@ -11,18 +11,19 @@ use zeo_security::RequestId;
 use crate::analytics::{
     AnalyticsPlanRequest, AnalyticsPlanResponse, FinancialAnalysisRequest,
     FinancialAnalysisResponse, FormulaApprovalRequest, FormulaApprovalResponse,
-    approve_cached_formula_plan, execute_plan, execute_workbook_plan, preview_plan,
-    run_financial_analysis,
+    GraphExecutionRequest, approve_cached_formula_plan, execute_calculation_graph, execute_plan,
+    execute_workbook_plan, preview_plan, run_financial_analysis,
 };
 use crate::auth::{authenticate_session, verify_csrf_and_origin};
 use crate::error::AppError;
 use crate::state::AppState;
 
-/// Backwards-compatible request body supporting single-sheet `AnalyticsPlan`
-/// and versioned cross-sheet `WorkbookAnalysisPlan`.
+/// Backwards-compatible request body supporting single-sheet `AnalyticsPlan`,
+/// versioned cross-sheet `WorkbookAnalysisPlan`, and `calculation_graph_v1`.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 pub enum AnalyticsQueryRequest {
+    Graph(GraphExecutionRequest),
     Workbook(WorkbookAnalysisPlan),
     SingleSheet(AnalyticsPlan),
 }
@@ -41,6 +42,20 @@ pub async fn run_analytics_query(
     let cancel = tokio_util::sync::CancellationToken::new();
 
     let value = match request {
+        AnalyticsQueryRequest::Graph(graph_req) => {
+            let res = execute_calculation_graph(
+                &state,
+                session.owner_id,
+                request_id.clone(),
+                graph_req,
+                cancel,
+            )
+            .await?;
+            serde_json::to_value(res).map_err(|err| AppError::Internal {
+                request_id,
+                reason: err.to_string(),
+            })?
+        }
         AnalyticsQueryRequest::Workbook(plan) => {
             let res =
                 execute_workbook_plan(&state, session.owner_id, request_id.clone(), plan, cancel)
