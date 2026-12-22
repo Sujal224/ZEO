@@ -531,6 +531,210 @@ fn validate_node(
             validate_computed_fields(fields, &mut out, params, policy, limits, total_expr_nodes)?;
             Ok(out)
         }
+        GraphNodeOp::Share {
+            field_id,
+            out_field_id,
+            partition_keys,
+        } => {
+            let inp = expect_single_input(node, prior)?;
+            validate_short_id(out_field_id, "share out_field_id")?;
+            let Some(ft) = inp.fields.get(field_id) else {
+                return Err(AnalyticsError::InvalidPlan {
+                    reason: format!(
+                        "Share node '{}' references unknown field '{field_id}'",
+                        node.id
+                    ),
+                });
+            };
+            if !is_numeric(ft.kind) {
+                return Err(AnalyticsError::InvalidPlan {
+                    reason: format!(
+                        "Share node '{}' requires numeric field '{field_id}'",
+                        node.id
+                    ),
+                });
+            }
+            for pk in partition_keys {
+                if !inp.fields.contains_key(pk) {
+                    return Err(AnalyticsError::InvalidPlan {
+                        reason: format!(
+                            "Share node '{}' references unknown partition key '{pk}'",
+                            node.id
+                        ),
+                    });
+                }
+            }
+            let mut out = inp.clone();
+            out.fields.insert(
+                out_field_id.clone(),
+                FieldType {
+                    kind: FieldKind::Ratio,
+                    unit: Some("share".to_owned()),
+                    scale: None,
+                    nullable: true,
+                    precision: ft.precision,
+                },
+            );
+            Ok(out)
+        }
+        GraphNodeOp::Rank {
+            by_field_id,
+            direction: _,
+            mode: _,
+            out_field_id,
+        } => {
+            let inp = expect_single_input(node, prior)?;
+            validate_short_id(out_field_id, "rank out_field_id")?;
+            if !inp.fields.contains_key(by_field_id) {
+                return Err(AnalyticsError::InvalidPlan {
+                    reason: format!(
+                        "Rank node '{}' references unknown field '{by_field_id}'",
+                        node.id
+                    ),
+                });
+            }
+            let mut out = inp.clone();
+            out.fields.insert(
+                out_field_id.clone(),
+                FieldType {
+                    kind: FieldKind::Int,
+                    unit: None,
+                    scale: Some(0),
+                    nullable: true,
+                    precision: PrecisionStatus::Exact,
+                },
+            );
+            Ok(out)
+        }
+        GraphNodeOp::TopN {
+            by_field_id,
+            direction: _,
+            limit,
+        } => {
+            let inp = expect_single_input(node, prior)?;
+            if *limit == 0 || *limit > limits.max_visible_rows {
+                return Err(AnalyticsError::LimitExceeded {
+                    reason: format!(
+                        "TopN node '{}' limit ({limit}) must be within 1..={}",
+                        node.id, limits.max_visible_rows
+                    ),
+                });
+            }
+            if !inp.fields.contains_key(by_field_id) {
+                return Err(AnalyticsError::InvalidPlan {
+                    reason: format!(
+                        "TopN node '{}' references unknown field '{by_field_id}'",
+                        node.id
+                    ),
+                });
+            }
+            let mut out = inp.clone();
+            out.estimated_rows = out.estimated_rows.min(*limit);
+            Ok(out)
+        }
+        GraphNodeOp::ArgMax {
+            by_field_id,
+            key_fields,
+        }
+        | GraphNodeOp::ArgMin {
+            by_field_id,
+            key_fields,
+        } => {
+            let inp = expect_single_input(node, prior)?;
+            if !inp.fields.contains_key(by_field_id) {
+                return Err(AnalyticsError::InvalidPlan {
+                    reason: format!(
+                        "ArgMax/ArgMin node '{}' references unknown field '{by_field_id}'",
+                        node.id
+                    ),
+                });
+            }
+            if key_fields.is_empty() {
+                return Err(AnalyticsError::InvalidPlan {
+                    reason: format!(
+                        "ArgMax/ArgMin node '{}' requires at least one key field",
+                        node.id
+                    ),
+                });
+            }
+            for kf in key_fields {
+                if !inp.fields.contains_key(kf) {
+                    return Err(AnalyticsError::InvalidPlan {
+                        reason: format!(
+                            "ArgMax/ArgMin node '{}' references unknown key '{kf}'",
+                            node.id
+                        ),
+                    });
+                }
+            }
+            let mut out = inp.clone();
+            out.shape = DataShape::Selected {
+                keys: key_fields.clone(),
+            };
+            Ok(out)
+        }
+        GraphNodeOp::Compare {
+            compare_op: _,
+            out_field_id,
+        } => {
+            if node.inputs.len() != 2 {
+                return Err(AnalyticsError::InvalidPlan {
+                    reason: format!("Compare node '{}' requires exactly 2 inputs", node.id),
+                });
+            }
+            validate_short_id(out_field_id, "compare out_field_id")?;
+            let left = prior
+                .get(&node.inputs[0])
+                .ok_or_else(|| AnalyticsError::InvalidPlan {
+                    reason: "missing left compare input".to_owned(),
+                })?;
+            let right = prior
+                .get(&node.inputs[1])
+                .ok_or_else(|| AnalyticsError::InvalidPlan {
+                    reason: "missing right compare input".to_owned(),
+                })?;
+            if !matches!(left.shape, DataShape::Selected { .. })
+                || !matches!(right.shape, DataShape::Selected { .. })
+            {
+                return Err(AnalyticsError::InvalidPlan {
+                    reason: format!("Compare node '{}' requires two Selected inputs", node.id),
+                });
+            }
+            let mut fields = BTreeMap::new();
+            fields.insert(
+                out_field_id.clone(),
+                FieldType {
+                    kind: FieldKind::Bool,
+                    unit: None,
+                    scale: None,
+                    nullable: false,
+                    precision: PrecisionStatus::Exact,
+                },
+            );
+            for (k, kind) in [
+                ("left_keys", FieldKind::Text),
+                ("right_keys", FieldKind::Text),
+                ("overlap_count", FieldKind::Int),
+                ("tie_detected", FieldKind::Bool),
+            ] {
+                fields.insert(
+                    k.to_owned(),
+                    FieldType {
+                        kind,
+                        unit: None,
+                        scale: None,
+                        nullable: false,
+                        precision: PrecisionStatus::Exact,
+                    },
+                );
+            }
+            Ok(NodeSchema {
+                shape: DataShape::Truth,
+                fields,
+                source_columns: BTreeMap::new(),
+                estimated_rows: 1,
+            })
+        }
     }
 }
 

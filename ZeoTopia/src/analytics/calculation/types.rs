@@ -250,7 +250,35 @@ pub struct ComputedFieldDef {
     pub expr: Expr,
 }
 
-/// Closed node operation schema for Phase 3 calculation graphs.
+/// Ranking tie-breaking mode for `Rank` nodes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RankMode {
+    /// Standard competition ranking (`1, 1, 3`).
+    #[default]
+    Competition,
+    /// Dense ranking (`1, 1, 2`).
+    Dense,
+}
+
+/// Sort direction for `Rank` and `TopN` operators.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortDir {
+    Asc,
+    #[default]
+    Desc,
+}
+
+/// Set comparison operation between two `ArgMax`/`ArgMin` winning key sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetCompareOp {
+    SetEqual,
+    Overlap,
+}
+
+/// Closed node operation schema for calculation graphs (Phases 3–4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum GraphNodeOp {
@@ -275,6 +303,38 @@ pub enum GraphNodeOp {
     },
     Derive {
         fields: Vec<ComputedFieldDef>,
+    },
+    Share {
+        field_id: String,
+        out_field_id: String,
+        #[serde(default)]
+        partition_keys: Vec<String>,
+    },
+    Rank {
+        by_field_id: String,
+        #[serde(default)]
+        direction: SortDir,
+        #[serde(default)]
+        mode: RankMode,
+        out_field_id: String,
+    },
+    TopN {
+        by_field_id: String,
+        #[serde(default)]
+        direction: SortDir,
+        limit: usize,
+    },
+    ArgMax {
+        by_field_id: String,
+        key_fields: Vec<String>,
+    },
+    ArgMin {
+        by_field_id: String,
+        key_fields: Vec<String>,
+    },
+    Compare {
+        compare_op: SetCompareOp,
+        out_field_id: String,
     },
 }
 
@@ -388,6 +448,17 @@ pub struct SourceCoord {
     pub row_num: i64,
 }
 
+/// Metadata captured by selection, ranking, share, and top-N operators.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectionMeta {
+    pub total_rows: usize,
+    pub displayed_rows: usize,
+    pub cutoff_tied: bool,
+    pub tie_detected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denominator_scope: Option<String>,
+}
+
 /// Runtime table materialized by a single validated graph node.
 #[derive(Debug, Clone)]
 pub struct NodeTable {
@@ -395,6 +466,7 @@ pub struct NodeTable {
     pub shape: DataShape,
     pub field_order: Vec<String>,
     pub rows: Vec<GraphRow>,
+    pub selection_meta: Option<SelectionMeta>,
 }
 
 /// One typed exact row inside a [`NodeTable`].
