@@ -16,8 +16,11 @@ use tokio_util::sync::CancellationToken;
 use zeo_engine::{
     EngineRequest, OutcomeKind, OutputKind,
     analytics::{
-        AnalyticsLimits, DatasetSheetSchema,
-        planner::{PlanningOutcome, SectionVisualKind, plan_analytics_request},
+        AnalyticsLimits, DatasetSheetSchema, FormulaColumnStatus,
+        planner::{
+            CompositeRejection, CompositeRejectionKind, PlanningOutcome, SectionVisualKind,
+            plan_analytics_request,
+        },
         result::{ExecutedCompositeSection, render, render_composite},
         workbook::{SheetCandidate, SheetSelection, resolve_visible_sheet},
     },
@@ -53,15 +56,237 @@ fn clarify_with_formula_note(
     mut message: String,
     resolved_frame: Value,
     formula_frame: Option<Value>,
+    extra_frames: Vec<Value>,
 ) -> Answer {
     let mut frames = vec![resolved_frame];
     if let Some(fw) = formula_frame {
+        let requires_consent = fw["requires_consent"].as_bool().unwrap_or(false);
+        let blocked = fw["blocked"].as_bool().unwrap_or(false);
         frames.push(fw);
-        message.push_str(
-            " Unsupported cached formulas require explicit approval; blocked formulas cannot be queried.",
-        );
+        match (blocked, requires_consent) {
+            (true, true) => message.push_str(
+                " Blocked formulas cannot be queried. Unsupported cached formulas require explicit approval.",
+            ),
+            (true, false) => message.push_str(" Blocked formulas cannot be queried."),
+            (false, true) => {
+                message.push_str(" Unsupported cached formulas require explicit approval.");
+            }
+            (false, false) => {
+                // Verified recalculated formulas (or neutral recalculation notices) need no alarm copy.
+            }
+        }
     }
+    frames.extend(extra_frames);
     clarify(&message, frames)
+}
+
+/// Derive an honest formula status from actual column metadata and sheet warnings
+/// rather than inferring `"verified"` from a positive formula cell count alone.
+fn derive_sheet_formula_status(schema: &DatasetSheetSchema, warnings: &Value) -> &'static str {
+    let warn_strs: Vec<&str> = warnings
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let has_blocked = warn_strs.iter().any(|w| w.starts_with("FORMULA_BLOCKED_"))
+        || schema
+            .columns
+            .iter()
+            .any(|c| c.formula_status == FormulaColumnStatus::Blocked);
+    if has_blocked {
+        return "blocked";
+    }
+    let has_consent = warn_strs
+        .iter()
+        .any(|w| w.starts_with("FORMULA_CACHE_CONSENT_REQUIRED:"))
+        || schema
+            .columns
+            .iter()
+            .any(|c| c.formula_status == FormulaColumnStatus::RequiresCacheConsent);
+    if has_consent {
+        return "requires_consent";
+    }
+    let all_verified = schema.formula_cell_count > 0
+        && schema
+            .columns
+            .iter()
+            .all(|c| !c.has_formulas || c.formula_status == FormulaColumnStatus::Verified);
+    if all_verified {
+        return "verified";
+    }
+    if schema.formula_cell_count > 0 {
+        return "unverified";
+    }
+    "none"
+}
+
+fn norm_header_token(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn shared_header_keys(a: &DatasetSheetSchema, b: &DatasetSheetSchema) -> Vec<String> {
+    let a_names: std::collections::BTreeSet<String> = a
+        .columns
+        .iter()
+        .map(|c| norm_header_token(&c.original_name))
+        .filter(|n| !n.is_empty())
+        .collect();
+    b.columns
+        .iter()
+        .filter(|c| a_names.contains(&norm_header_token(&c.original_name)))
+        .map(|c| c.original_name.clone())
+        .collect()
+}
+
+/// Detect visible sibling sheets that hold column names referenced in the question
+/// but absent from the currently selected sheet (metadata-only, zero row reads).
+fn find_sibling_sheet_hints(
+    question: &str,
+    selected_idx: usize,
+    candidates: &[SheetCandidate<'_>],
+) -> Vec<(String, String, Vec<String>, Vec<String>)> {
+    let q_norm = norm_header_token(question);
+    let q_words: std::collections::BTreeSet<String> = question
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 3)
+        .map(|w| w.to_ascii_lowercase())
+        .collect();
+
+    let selected = &candidates[selected_idx];
+    let selected_cols: std::collections::BTreeSet<String> = selected
+        .schema
+        .columns
+        .iter()
+        .map(|c| norm_header_token(&c.original_name))
+        .collect();
+
+    let mut hints = Vec::new();
+    for (idx, cand) in candidates.iter().enumerate() {
+        if idx == selected_idx {
+            continue;
+        }
+        let matched_cols: Vec<String> = cand
+            .schema
+            .columns
+            .iter()
+            .filter(|col| {
+                let col_norm = norm_header_token(&col.original_name);
+                if col_norm.is_empty() || selected_cols.contains(&col_norm) {
+                    return false;
+                }
+                if col_norm.len() >= 4 && q_norm.contains(&col_norm) {
+                    return true;
+                }
+                col.original_name
+                    .split(|c: char| !c.is_alphanumeric() || c == '_')
+                    .filter(|p| p.len() >= 4)
+                    .any(|p| q_words.contains(&p.to_ascii_lowercase()))
+            })
+            .map(|col| col.original_name.clone())
+            .collect();
+        if !matched_cols.is_empty() {
+            let shared_keys = shared_header_keys(selected.schema, cand.schema);
+            hints.push((
+                cand.sheet_id.to_owned(),
+                cand.sheet_name.to_owned(),
+                matched_cols,
+                shared_keys,
+            ));
+        }
+    }
+    hints
+}
+
+fn build_rejection_clarification(
+    question: &str,
+    selected_idx: usize,
+    candidates: &[SheetCandidate<'_>],
+    rejection: &CompositeRejection,
+) -> (String, Vec<Value>) {
+    let selected = &candidates[selected_idx];
+    let sibling_hints = find_sibling_sheet_hints(question, selected_idx, candidates);
+    let mut parts = Vec::new();
+    let mut extra_frames = Vec::new();
+
+    if !sibling_hints.is_empty() {
+        let descriptions: Vec<String> = sibling_hints
+            .iter()
+            .map(|(sid, sname, cols, keys)| {
+                if keys.is_empty() {
+                    format!("{} ({}) on {} ({})", cols.join(", "), sid, sname, sid)
+                } else {
+                    format!(
+                        "{} on {} ({}), possible shared key: {}",
+                        cols.join(", "),
+                        sname,
+                        sid,
+                        keys.join(", ")
+                    )
+                }
+            })
+            .collect();
+        parts.push(format!(
+            "I can't compute this from {} ({}) alone because matching fields appear on another visible sheet: {}. Cross-sheet joins require review and aren't executed automatically in chat yet.",
+            selected.sheet_name,
+            selected.sheet_id,
+            descriptions.join("; ")
+        ));
+        let mut options = Vec::new();
+        for (sid, sname, cols, _) in sibling_hints.iter().take(3) {
+            options.push(json!({
+                "id": format!("review_{}_{}", selected.sheet_id, sid),
+                "label": format!("Review {} + {} ({})", selected.sheet_name, sname, cols.join(", ")),
+                "prompt": question,
+                "sheet_ids": [selected.sheet_id, sid],
+            }));
+        }
+        let rels: Vec<Value> = sibling_hints
+            .iter()
+            .flat_map(|(sid, _, _, keys)| {
+                let left_sheet = selected.sheet_id;
+                keys.iter().take(2).map(move |k| {
+                    json!({
+                        "left_sheet_id": left_sheet,
+                        "right_sheet_id": sid,
+                        "left_column": k,
+                        "right_column": k,
+                        "cardinality": "review_required",
+                    })
+                })
+            })
+            .collect();
+        extra_frames.push(json!({
+            "type": "analysis.clarification",
+            "kind": if rels.is_empty() { "sheet_selection" } else { "relationship" },
+            "title": "Additional sheet needed",
+            "prompt": parts[0],
+            "options": options,
+            "relationships": rels,
+        }));
+    } else if !rejection.omitted.is_empty() {
+        parts.push(rejection.omitted.join(" "));
+    } else {
+        match rejection.kind {
+            CompositeRejectionKind::Empty => parts.push(format!(
+                "I couldn't map that request to the visible columns on {} ({}). Please name the specific columns and operation you want.",
+                selected.sheet_name, selected.sheet_id
+            )),
+            CompositeRejectionKind::AllInvalid => parts.push(
+                "The proposed plan failed safety validation. Please clarify your question using visible column names."
+                    .to_owned(),
+            ),
+        }
+    }
+
+    if !sibling_hints.is_empty() && !rejection.omitted.is_empty() {
+        parts.push(rejection.omitted.join(" "));
+    }
+
+    (parts.join(" "), extra_frames)
 }
 
 fn workbook_resolved_frame(
@@ -210,9 +435,57 @@ pub(crate) async fn answer(
     let idx = match selection {
         SheetSelection::Single(idx) => idx,
         SheetSelection::MultipleSelected => {
+            let selected_cands: Vec<&SheetCandidate<'_>> = candidates
+                .iter()
+                .filter(|c| selected_sheet_ids.iter().any(|id| id == c.sheet_id))
+                .collect();
+            let mut key_pairs = Vec::new();
+            let mut relationships = Vec::new();
+            if selected_cands.len() >= 2 {
+                let left = selected_cands[0];
+                for right in &selected_cands[1..] {
+                    for key in shared_header_keys(left.schema, right.schema) {
+                        key_pairs.push(format!(
+                            "{}.{key} ↔ {}.{key}",
+                            left.sheet_name, right.sheet_name
+                        ));
+                        relationships.push(json!({
+                            "left_sheet_id": left.sheet_id,
+                            "right_sheet_id": right.sheet_id,
+                            "left_column": key,
+                            "right_column": key,
+                            "cardinality": "review_required",
+                        }));
+                    }
+                }
+            }
+            let message = if key_pairs.is_empty() {
+                "Multiple visible sheets are selected. Please pick one sheet for chat queries, or review matching keys before combining sheets.".to_owned()
+            } else {
+                format!(
+                    "Multiple sheets are selected. Matching key candidate(s) for review: {}. Cross-sheet chat execution isn't enabled yet; select one sheet to query directly or confirm the join via the workbook query API.",
+                    key_pairs.join(", ")
+                )
+            };
+            let clar_frame = json!({
+                "type": "analysis.clarification",
+                "kind": "relationship",
+                "title": "Review sheet relationship",
+                "prompt": message,
+                "options": selected_cands.iter().map(|c| json!({
+                    "id": format!("only_{}", c.sheet_id),
+                    "label": format!("Analyze {} only", c.sheet_name),
+                    "prompt": question,
+                    "sheet_ids": [c.sheet_id],
+                })).collect::<Vec<_>>(),
+                "relationships": relationships,
+            });
             return Ok(clarify(
-                "Please select one visible sheet to analyze right now. Cross-sheet comparisons and joins are coming next.",
-                vec![workbook_resolved_frame(doc, &bundle, selected_sheet_ids)],
+                &message,
+                vec![
+                    workbook_resolved_frame(doc, &bundle, selected_sheet_ids),
+                    clar_frame,
+                ],
             ));
         }
         SheetSelection::UnknownRequested => {
@@ -423,6 +696,7 @@ pub(crate) async fn answer(
                         message,
                         resolved_frame,
                         formula_frame,
+                        Vec::new(),
                     ));
                 }
                 CompositePlanOutcome::Timeout => {
@@ -431,6 +705,7 @@ pub(crate) async fn answer(
                             .to_owned(),
                         resolved_frame,
                         formula_frame,
+                        Vec::new(),
                     ));
                 }
                 CompositePlanOutcome::InvalidOutput => {
@@ -439,14 +714,17 @@ pub(crate) async fn answer(
                             .to_owned(),
                         resolved_frame,
                         formula_frame,
+                        Vec::new(),
                     ));
                 }
-                CompositePlanOutcome::ValidationFailed => {
+                CompositePlanOutcome::ValidationFailed(rejection) => {
+                    let (msg, extra_frames) =
+                        build_rejection_clarification(question, idx, &candidates, &rejection);
                     return Ok(clarify_with_formula_note(
-                        "The proposed plan failed safety validation. Please clarify your question using visible column names."
-                            .to_owned(),
+                        msg,
                         resolved_frame,
                         formula_frame,
+                        extra_frames,
                     ));
                 }
             };
@@ -504,6 +782,7 @@ pub(crate) async fn answer(
                             .to_owned(),
                         resolved_frame,
                         formula_frame,
+                        Vec::new(),
                     ));
                 }
 
@@ -538,11 +817,7 @@ pub(crate) async fn answer(
                     "result_id": primary_result.result_id,
                 });
 
-                let formula_status = if schema.formula_cell_count > 0 {
-                    "verified"
-                } else {
-                    "none"
-                };
+                let formula_status = derive_sheet_formula_status(schema, &ds.warnings);
                 let assumptions_json =
                     serde_json::to_string(&composite.assumptions).unwrap_or_else(|_| "[]".into());
 
@@ -716,11 +991,7 @@ pub(crate) async fn answer(
     .await
     .map_err(|_| ())?;
 
-    let formula_status = if schema.formula_cell_count > 0 {
-        "verified"
-    } else {
-        "none"
-    };
+    let formula_status = derive_sheet_formula_status(schema, &ds.warnings);
     let plan_json = serde_json::to_string(&plan).unwrap_or_else(|_| "{}".into());
     let assumptions_json = serde_json::to_string(&assumptions).unwrap_or_else(|_| "[]".into());
     let warnings_json = serde_json::to_string(&result.warnings).unwrap_or_else(|_| "[]".into());

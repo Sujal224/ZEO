@@ -794,8 +794,7 @@ async fn spreadsheet_chat_gates_formula_disclaimer_and_routes_through_planner()
     assert!(!text3.is_empty(), "expected clarification text.delta");
     assert!(!text3.contains("Unsupported cached formulas"));
 
-    // 4. Positive formula-warning case: when the sheet has formula warnings, clarification
-    //    MUST include the cached/blocked formula disclaimer sentence.
+    // 4. Consent-only formula warning: mentions approval, NOT blocked formulas.
     sqlx::query(
         "UPDATE datasets SET warnings_json = '[\"FORMULA_CACHE_CONSENT_REQUIRED:c4\"]' WHERE id = ?1",
     )
@@ -818,11 +817,51 @@ async fn spreadsheet_chat_gates_formula_disclaimer_and_routes_through_planner()
         .filter_map(|e| e["text"].as_str())
         .collect();
     assert!(
-        text4.contains(
-            "Unsupported cached formulas require explicit approval; blocked formulas cannot be queried."
-        ),
-        "expected formula disclaimer when formula_frame is present, got: {text4}"
+        text4.contains("Unsupported cached formulas require explicit approval."),
+        "expected consent-only disclaimer, got: {text4}"
     );
+    assert!(
+        !text4.to_ascii_lowercase().contains("blocked formulas"),
+        "consent-only sheet must not claim formulas are blocked: {text4}"
+    );
+
+    // 5. Blocked-only formula warning: mentions blocked, NOT explicit approval.
+    sqlx::query(
+        "UPDATE datasets SET warnings_json = '[\"FORMULA_BLOCKED_CYCLE:c4\"]' WHERE id = ?1",
+    )
+    .bind(&ds_id)
+    .execute(db.pool())
+    .await?;
+    let ev5 = send_chat("idem-chat-5", "Tell me something ambiguous here").await?;
+    let text5: String = ev5
+        .iter()
+        .filter(|e| e["type"] == "text.delta")
+        .filter_map(|e| e["text"].as_str())
+        .collect();
+    assert!(
+        text5.contains("Blocked formulas cannot be queried."),
+        "expected blocked-only disclaimer, got: {text5}"
+    );
+    assert!(
+        !text5.to_ascii_lowercase().contains("explicit approval"),
+        "blocked-only sheet must not offer approval: {text5}"
+    );
+
+    // 6. Mixed blocked + consent warning: mentions both distinctly.
+    sqlx::query(
+        "UPDATE datasets SET warnings_json = '[\"FORMULA_BLOCKED_CYCLE:c4\",\"FORMULA_CACHE_CONSENT_REQUIRED:c3\"]' WHERE id = ?1",
+    )
+    .bind(&ds_id)
+    .execute(db.pool())
+    .await?;
+    let ev6 = send_chat("idem-chat-6", "Tell me something ambiguous here").await?;
+    let text6: String = ev6
+        .iter()
+        .filter(|e| e["type"] == "text.delta")
+        .filter_map(|e| e["text"].as_str())
+        .collect();
+    assert!(text6.contains("Blocked formulas cannot be queried."));
+    assert!(text6.contains("explicit approval"));
 
     db.close().await;
     Ok(())
@@ -1276,6 +1315,370 @@ async fn composite_multi_metric_ratios_rankings_and_reload_work()
             .any(|r| r["composite"]["type"] == "analytics.composite")),
         "expected persisted composite dashboard on reload"
     );
+
+    db.close().await;
+    Ok(())
+}
+
+fn build_orders_products_xlsx() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default();
+
+        zip.start_file("[Content_Types].xml", opts)?;
+        zip.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>"#,
+        )?;
+
+        zip.start_file("_rels/.rels", opts)?;
+        zip.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#,
+        )?;
+
+        zip.start_file("xl/workbook.xml", opts)?;
+        zip.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="Orders" sheetId="1" r:id="rId1"/>
+    <sheet name="Products" sheetId="2" r:id="rId2"/>
+  </sheets>
+</workbook>"#,
+        )?;
+
+        zip.start_file("xl/_rels/workbook.xml.rels", opts)?;
+        zip.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+</Relationships>"#,
+        )?;
+
+        zip.start_file("xl/worksheets/sheet1.xml", opts)?;
+        zip.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+  <row r="1">
+    <c r="A1" t="inlineStr"><is><t>order_id</t></is></c>
+    <c r="B1" t="inlineStr"><is><t>sku</t></is></c>
+    <c r="C1" t="inlineStr"><is><t>status</t></is></c>
+    <c r="D1" t="inlineStr"><is><t>units</t></is></c>
+    <c r="E1" t="inlineStr"><is><t>net_inr</t></is></c>
+  </row>
+  <row r="2">
+    <c r="A2" t="inlineStr"><is><t>A1</t></is></c>
+    <c r="B2" t="inlineStr"><is><t>p1</t></is></c>
+    <c r="C2" t="inlineStr"><is><t>Delivered</t></is></c>
+    <c r="D2"><v>3</v></c>
+    <c r="E2"><v>300</v></c>
+  </row>
+  <row r="3">
+    <c r="A3" t="inlineStr"><is><t>A2</t></is></c>
+    <c r="B3" t="inlineStr"><is><t>p2</t></is></c>
+    <c r="C3" t="inlineStr"><is><t>Delivered</t></is></c>
+    <c r="D3"><v>2</v></c>
+    <c r="E3"><v>120</v></c>
+  </row>
+</sheetData></worksheet>"#,
+        )?;
+
+        zip.start_file("xl/worksheets/sheet2.xml", opts)?;
+        zip.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+  <row r="1">
+    <c r="A1" t="inlineStr"><is><t>sku</t></is></c>
+    <c r="B1" t="inlineStr"><is><t>category</t></is></c>
+    <c r="C1" t="inlineStr"><is><t>unit_cost_inr</t></is></c>
+  </row>
+  <row r="2">
+    <c r="A2" t="inlineStr"><is><t>p1</t></is></c>
+    <c r="B2" t="inlineStr"><is><t>Alpha</t></is></c>
+    <c r="C2"><v>40</v></c>
+  </row>
+  <row r="3">
+    <c r="A3" t="inlineStr"><is><t>p2</t></is></c>
+    <c r="B3" t="inlineStr"><is><t>Alpha</t></is></c>
+    <c r="C3"><v>30</v></c>
+  </row>
+</sheetData></worksheet>"#,
+        )?;
+
+        zip.finish()?;
+    }
+    Ok(buf.into_inner())
+}
+
+#[tokio::test]
+async fn phase_1_verified_formula_empty_proposal_and_join_review_clarification()
+-> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+    use zeo_engine::analytics::planner::{
+        CompositeRejectionKind, CompositeSectionPlan, ProposedCompositePlan, SectionVisualKind,
+        validate_composite_plan_detailed,
+    };
+
+    let tmp = TempDirGuard::new("zeo-phase1-scope");
+    let db = Database::connect(&tmp.sqlite_url(), 4, 5_000).await?;
+    db.migrate().await?;
+
+    let blobs = Arc::new(LocalBlobStore::open(tmp.blob_dir())?);
+    let planner = Arc::new(CompositeMockPlanner {
+        response: Mutex::new(ProposedCompositePlan {
+            sections: vec![],
+            plan: None,
+            assumptions: vec![],
+            omitted: vec!["unit_cost_inr and category are not present on Orders.".to_owned()],
+        }),
+    });
+
+    let cfg = Arc::new(config_with(&[("ZEO_ENV", "test")])?);
+    let app = build_router(
+        AppState::new(
+            cfg,
+            Arc::new(UnavailableEngine::default()),
+            DatabaseStatus::Ready,
+            CancellationToken::new(),
+        )
+        .with_database(db.clone())
+        .with_blob_store(Arc::clone(&blobs) as Arc<dyn BlobStore>)
+        .with_schema_planner(planner.clone()),
+    );
+
+    let alice = auth_repo::upsert_owner(db.pool(), "oidc|phase1", "Phase1 Owner").await?;
+    let sess = issue_session(&db, alice, 3600)
+        .await
+        .map_err(|e| e.to_string())?;
+    let cookie = format!("zeo_session={}", sess.raw_session_token);
+    let csrf = sess.csrf_token.clone();
+
+    let xlsx = build_orders_products_xlsx()?;
+    let boundary = "phase1boundary";
+    let up = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents")
+                .header("cookie", &cookie)
+                .header(CSRF_HEADER_NAME, &csrf)
+                .header(IDEMPOTENCY_KEY_HEADER, "idem-p1-upload")
+                .header(
+                    "content-type",
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(multipart_body(boundary, "Orders.xlsx", &xlsx)))?,
+        )
+        .await?;
+    assert_eq!(up.status(), StatusCode::ACCEPTED);
+    let doc_id = read_json(up).await?["document_id"]
+        .as_str()
+        .ok_or("missing doc_id")?
+        .to_owned();
+
+    let step = process_next_job(
+        &db,
+        Arc::clone(&blobs) as Arc<dyn BlobStore>,
+        Arc::new(UnconfiguredKnowledgeStore),
+        Arc::new(UnconfiguredEmbedder::default()) as Arc<dyn Embedder>,
+        &IngestionLimits::default(),
+    )
+    .await?;
+    assert!(matches!(step, WorkerStepResult::Published { .. }));
+
+    // Mark Orders.net_inr (c5) as verified recalculated with zero consent/block flags.
+    sqlx::query(
+        "UPDATE datasets SET warnings_json = '[\"FORMULA_CELLS_DETECTED:c5\",\"FORMULA_RECALCULATED:c5\"]' WHERE sheet_id = 's1'",
+    )
+    .execute(db.pool())
+    .await?;
+
+    let cv = zeo_backend::repositories::conversations_repo::create_conversation(
+        db.pool(),
+        alice,
+        Some("Phase 1"),
+    )
+    .await?;
+
+    let ask = |idem: &str, sheet_ids: Vec<&str>| {
+        let app = app.clone();
+        let cookie = cookie.clone();
+        let csrf = csrf.clone();
+        let cv_id = cv.id.clone();
+        let doc_id = doc_id.clone();
+        let idem = idem.to_owned();
+        let sheet_ids: Vec<String> = sheet_ids.into_iter().map(str::to_owned).collect();
+        async move {
+            let payload = json!({
+                "conversation_id": cv_id,
+                "source_ids": [doc_id],
+                "sheet_ids": sheet_ids,
+                "mode": "analytics",
+                "message": "For delivered orders, compute total cost = SUM(units * unit_cost_inr) and gross margin by category.",
+                "output": ["text", "table"]
+            });
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/chat")
+                        .header("cookie", &cookie)
+                        .header(CSRF_HEADER_NAME, &csrf)
+                        .header(IDEMPOTENCY_KEY_HEADER, idem)
+                        .header("content-type", "application/json")
+                        .body(Body::from(payload.to_string()))?,
+                )
+                .await?;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let raw = String::from_utf8(resp.into_body().collect().await?.to_bytes().to_vec())?;
+            let events: Vec<Value> = raw
+                .lines()
+                .filter_map(|l| l.strip_prefix("data:"))
+                .map(serde_json::from_str::<Value>)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok::<Vec<Value>, Box<dyn std::error::Error>>(events)
+        }
+    };
+
+    // 1. Single sheet selected (s1 Orders) + verified formula + empty proposal:
+    //    neutral formula status, NO blocked/approval sentence, points to Products (s2) & sku,
+    //    preserves omitted note, executes zero queries.
+    let ev1 = ask("idem-p1-single", vec!["s1"]).await?;
+    let fw1 = ev1
+        .iter()
+        .find(|e| e["type"] == "formula.warning")
+        .ok_or("expected neutral formula.warning frame")?;
+    assert_eq!(fw1["requires_consent"], false);
+    assert_eq!(fw1["blocked"], false);
+    let text1: String = ev1
+        .iter()
+        .filter(|e| e["type"] == "text.delta")
+        .filter_map(|e| e["text"].as_str())
+        .collect();
+    assert!(!text1.to_ascii_lowercase().contains("blocked"));
+    assert!(!text1.to_ascii_lowercase().contains("approval"));
+    assert!(
+        text1.contains("Products"),
+        "expected Products hint: {text1}"
+    );
+    assert!(text1.contains("sku"), "expected sku hint: {text1}");
+    assert!(
+        text1.contains("unit_cost_inr and category are not present on Orders"),
+        "expected preserved omission: {text1}"
+    );
+    assert!(
+        ev1.iter()
+            .any(|e| e["type"] == "analysis.clarification" && e["kind"] == "relationship")
+    );
+    let result_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM results")
+        .fetch_one(db.pool())
+        .await?;
+    assert_eq!(
+        result_count, 0,
+        "must execute zero queries on clarification"
+    );
+
+    // 2. Both sheets selected (s1 + s2): specific join review clarification listing sku key.
+    let ev2 = ask("idem-p1-both", vec!["s1", "s2"]).await?;
+    let clar2 = ev2
+        .iter()
+        .find(|e| e["type"] == "analysis.clarification")
+        .ok_or("expected relationship review clarification")?;
+    assert_eq!(clar2["kind"], "relationship");
+    let text2: String = ev2
+        .iter()
+        .filter(|e| e["type"] == "text.delta")
+        .filter_map(|e| e["text"].as_str())
+        .collect();
+    assert!(text2.contains("Orders.sku ↔ Products.sku"), "got: {text2}");
+    assert!(!text2.to_ascii_lowercase().contains("blocked"));
+
+    // 3. Detailed composite validator preserves over-budget and all-invalid reasons.
+    let dummy_schema = zeo_engine::analytics::DatasetSheetSchema {
+        sheet_id: "s1".to_owned(),
+        sheet_name: "Orders".to_owned(),
+        range: "A1:E3".to_owned(),
+        row_count: 2,
+        header_row: 1,
+        date_system: "1900".to_owned(),
+        has_formulas: false,
+        formula_cell_count: 0,
+        formula_discrepancy_count: 0,
+        columns: vec![zeo_engine::analytics::DatasetColumnSchema {
+            id: "c1".to_owned(),
+            original_name: "units".to_owned(),
+            col_type: zeo_engine::analytics::ColumnType::Integer,
+            unit: None,
+            currency: None,
+            minor_unit_digits: None,
+            nullable: false,
+            null_count: 0,
+            has_formulas: false,
+            formula_status: zeo_engine::analytics::FormulaColumnStatus::None,
+            precision: zeo_engine::analytics::PrecisionStatus::Exact,
+            exact_scale: Some(0),
+            notes: None,
+        }],
+    };
+    let bad_section = |title: &str| CompositeSectionPlan {
+        title: title.to_owned(),
+        visual: SectionVisualKind::Kpi,
+        plan: AnalyticsPlan {
+            dataset_id: "wrong".to_owned(),
+            revision: 1,
+            sheet_id: "s1".to_owned(),
+            dimensions: vec![],
+            measures: vec![],
+            derived_metrics: vec![],
+            filters: vec![],
+            filter_expr: None,
+            having: vec![],
+            order: vec![],
+            limit: 10,
+            allow_cached_formulas: false,
+        },
+    };
+    let seven_invalid = ProposedCompositePlan {
+        sections: (1..=7).map(|i| bad_section(&format!("Sec {i}"))).collect(),
+        plan: None,
+        assumptions: vec![],
+        omitted: vec!["Missing margin".to_owned()],
+    };
+    let Err(rej) = validate_composite_plan_detailed(
+        &seven_invalid,
+        "ds_ok",
+        1,
+        &dummy_schema,
+        &zeo_engine::analytics::AnalyticsLimits::default(),
+    ) else {
+        return Err("expected all-invalid rejection".into());
+    };
+    assert_eq!(rej.kind, CompositeRejectionKind::AllInvalid);
+    assert!(
+        rej.omitted
+            .iter()
+            .any(|o| o.contains("beyond the limit of 6")),
+        "expected over-budget omission: {:?}",
+        rej.omitted
+    );
+    assert!(
+        rej.omitted.iter().any(|o| o.contains("Missing margin")),
+        "expected preserved model omission: {:?}",
+        rej.omitted
+    );
+    assert!(!rej.reasons.is_empty());
 
     db.close().await;
     Ok(())
