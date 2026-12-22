@@ -9,8 +9,10 @@ mod time_periods;
 
 pub use local::{PlanningOutcome, PlanningSource, plan_analytics_request, plan_question};
 pub use model_plan::{
-    PlannerFuture, PlanningError, PriorPlanSummary, ProposedModelPlan, SchemaOnlyPlanRequest,
-    SchemaOnlyPlannerPort, UnconfiguredSchemaPlanner, build_schema_only_request,
+    CompositeSectionPlan, MAX_COMPOSITE_SECTIONS, PlannerFuture, PlanningError, PriorPlanSummary,
+    ProposedCompositePlan, ProposedModelPlan, SchemaOnlyPlanRequest, SchemaOnlyPlannerPort,
+    SectionVisualKind, UnconfiguredSchemaPlanner, ValidatedCompositePlan,
+    ValidatedCompositeSection, build_schema_only_request, validate_composite_plan,
     validate_proposed_plan,
 };
 pub use time_periods::{ResolvedPeriod, parse_iso_date, resolve_relative_period};
