@@ -14,6 +14,7 @@ import { ResultTable } from "@/components/analytics/result-table";
 import { WorkbookControls } from "@/components/analytics/workbook-controls";
 import { ConfirmationCard, FormulaWarningCard } from "@/components/analytics/confirmation-card";
 import { KpiSummaryCard } from "@/components/analytics/kpi-summary-card";
+import { CompositeAnalyticsView } from "@/components/analytics/composite-analytics-view";
 import { SensitivityTable } from "@/components/analytics/sensitivity-table";
 import { MermaidDiagram } from "@/components/content/mermaid-diagram";
 import { CitationPanel } from "@/components/content/citation-panel";
@@ -148,6 +149,7 @@ function ChatPageInner({
           citations: m.citations,
           tables: m.reports.flatMap((r) => (r.table ? [r.table] : [])),
           charts: m.reports.flatMap((r) => (r.chart ? [r.chart] : [])),
+          compositeDashboard: m.reports.find((r) => r.composite)?.composite ?? undefined,
           sensitivityTables: m.reports.flatMap((r) => (r.sensitivity ? [r.sensitivity] : [])),
           warnings: m.hidden_reason
             ? [{ code: "SOURCE_DELETED", message: "Underlying source was removed." }]
@@ -760,6 +762,10 @@ function ChatPageInner({
                           <KpiSummaryCard key={summary.result_id} summary={summary} />
                         ))}
 
+                        {msg.compositeDashboard && (
+                          <CompositeAnalyticsView dashboard={msg.compositeDashboard} />
+                        )}
+
                         {(msg.sensitivityTables ?? []).map((sens, sIdx) => (
                           <SensitivityTable
                             key={sens.result_id ?? `${msg.id}_sens_${sIdx}`}
@@ -785,9 +791,12 @@ function ChatPageInner({
                           />
                         ))}
 
-                        {msg.tables.filter((t) => !msg.charts.some((c) => c.result_id === t.result_id))
-                          .map((table) => <ResultTable key={table.result_id} table={table} />)}
-                        {msg.charts.map((chartItem) => {
+                        {!msg.compositeDashboard &&
+                          msg.tables
+                            .filter((t) => !msg.charts.some((c) => c.result_id === t.result_id))
+                            .map((table) => <ResultTable key={table.result_id} table={table} />)}
+                        {!msg.compositeDashboard &&
+                          msg.charts.map((chartItem) => {
                           const matchingTable = msg.tables.find(
                             (t) => t.result_id === chartItem.result_id
                           );

@@ -219,91 +219,92 @@ export function KineticComposer({
         )}
       </AnimatePresence>
 
-      {/* Bottom tools cluster — exact Figma position (left: 24px, top: 113px, gap: 22px) */}
-      <div className="absolute bottom-[23px] left-[24px] flex items-center gap-[22px] leading-none text-[var(--graphite)]">
-        <motion.button
-          type="button"
-          whileHover={readOnly ? undefined : { y: -0.5 }}
-          whileTap={readOnly ? undefined : { scale: 0.96 }}
-          transition={KINETIC_SPRING}
-          onClick={() => fileInputRef.current?.click()}
-          disabled={readOnly}
-          aria-label="Add source file"
-          className="group inline-flex items-center gap-[22px] rounded-md border-0 font-sans text-[15px] font-medium leading-normal text-[var(--graphite)] outline-none transition-opacity duration-200 hover:opacity-70 focus:outline-none focus-visible:outline-none focus-visible:opacity-65 disabled:cursor-default disabled:hover:opacity-100"
-        >
-          <span
-            className="text-[21px] font-normal leading-none transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:rotate-90"
-            aria-hidden="true"
+      {/* Responsive bottom action row — exact Figma spacing on desktop, zero overlap on mobile */}
+      <div className="absolute inset-x-3 bottom-3 flex items-center justify-between gap-2 sm:bottom-[16px] sm:left-[24px] sm:right-[17px]">
+        <div className="flex min-w-0 items-center gap-3 leading-none text-[var(--graphite)] sm:gap-[22px]">
+          <motion.button
+            type="button"
+            whileHover={readOnly ? undefined : { y: -0.5 }}
+            whileTap={readOnly ? undefined : { scale: 0.96 }}
+            transition={KINETIC_SPRING}
+            onClick={() => fileInputRef.current?.click()}
+            disabled={readOnly}
+            aria-label="Add source file"
+            className="group inline-flex h-[44px] items-center gap-1.5 rounded-md border-0 font-sans text-[14px] font-medium leading-normal text-[var(--graphite)] outline-none transition-opacity duration-200 hover:opacity-70 focus:outline-none focus-visible:outline-none focus-visible:opacity-65 disabled:cursor-default disabled:hover:opacity-100 sm:gap-[22px] sm:text-[15px]"
           >
-            ＋
-          </span>
-          <span>Attach</span>
-        </motion.button>
+            <span
+              className="text-[21px] font-normal leading-none transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:rotate-90"
+              aria-hidden="true"
+            >
+              ＋
+            </span>
+            <span className="hidden sm:inline">Attach</span>
+          </motion.button>
 
-        <motion.button
-          type="button"
-          whileHover={{ y: -0.5 }}
-          whileTap={{ scale: 0.96 }}
-          transition={KINETIC_SPRING}
-          popoverTarget={toolsPopoverId}
-          aria-label="Select mode and tools"
-          className="inline-flex items-center whitespace-pre rounded-md border-0 font-sans text-[15px] font-medium leading-normal text-[var(--graphite)] outline-none transition-opacity duration-200 hover:opacity-70 focus:outline-none focus-visible:outline-none focus-visible:opacity-65"
-        >
-          {mode === "auto" ? "Tools  ↓" : `${mode[0]?.toUpperCase()}${mode.slice(1)}  ↓`}
-        </motion.button>
+          <motion.button
+            type="button"
+            whileHover={{ y: -0.5 }}
+            whileTap={{ scale: 0.96 }}
+            transition={KINETIC_SPRING}
+            popoverTarget={toolsPopoverId}
+            aria-label="Select mode and tools"
+            className="inline-flex h-[44px] items-center whitespace-nowrap rounded-md border-0 font-sans text-[14px] font-medium leading-normal text-[var(--graphite)] outline-none transition-opacity duration-200 hover:opacity-70 focus:outline-none focus-visible:outline-none focus-visible:opacity-65 sm:text-[15px]"
+          >
+            {mode === "auto" ? "Tools ↓" : `${mode[0]?.toUpperCase()}${mode.slice(1)} ↓`}
+          </motion.button>
 
-        <div
-          ref={toolsPopoverRef}
-          id={toolsPopoverId}
-          popover="auto"
-          className="kinetic-popover w-[248px] rounded-[12px] border border-[var(--alloy)] bg-[var(--porcelain)] p-2 shadow-[0_14px_34px_-12px_rgba(28,34,36,0.16)]"
-          style={{ margin: "auto" }}
-        >
-          <p className="mono-label px-2.5 pb-1.5 pt-1 text-[11px] uppercase">Mode</p>
-          <ul className="grid gap-0.5">
-            {TOOL_OPTIONS.map((opt) => (
-              <li key={opt.id}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode(opt.id);
-                    toolsPopoverRef.current?.hidePopover?.();
-                  }}
-                  className={cn(
-                    "flex w-full flex-col rounded-[8px] px-2.5 py-2 text-left transition-all duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:translate-x-[2px] hover:bg-[var(--titanium)]",
-                    mode === opt.id && "bg-[var(--titanium)]"
-                  )}
-                >
-                  <span className="text-[14px] font-medium text-[var(--graphite)]">
-                    {opt.label}
-                  </span>
-                  <span className="text-[12px] text-[var(--slate)]">{opt.hint}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
+          <div
+            ref={toolsPopoverRef}
+            id={toolsPopoverId}
+            popover="auto"
+            className="kinetic-popover w-[248px] rounded-[12px] border border-[var(--alloy)] bg-[var(--porcelain)] p-2 shadow-[0_14px_34px_-12px_rgba(28,34,36,0.16)]"
+            style={{ margin: "auto" }}
+          >
+            <p className="mono-label px-2.5 pb-1.5 pt-1 text-[11px] uppercase">Mode</p>
+            <ul className="grid gap-0.5">
+              {TOOL_OPTIONS.map((opt) => (
+                <li key={opt.id}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode(opt.id);
+                      toolsPopoverRef.current?.hidePopover?.();
+                    }}
+                    className={cn(
+                      "flex w-full flex-col rounded-[8px] px-2.5 py-2 text-left transition-all duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:translate-x-[2px] hover:bg-[var(--titanium)]",
+                      mode === opt.id && "bg-[var(--titanium)]"
+                    )}
+                  >
+                    <span className="text-[14px] font-medium text-[var(--graphite)]">
+                      {opt.label}
+                    </span>
+                    <span className="text-[12px] text-[var(--slate)]">{opt.hint}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
         </div>
-      </div>
 
-      {/* Right actions: model selector + primary action button */}
-      <div className="absolute bottom-[16px] right-[17px] flex items-center gap-[18px]">
-        <ModelSelector />
+        {/* Right actions: model selector + primary action button */}
+        <div className="flex shrink-0 items-center gap-2 sm:gap-[18px]">
+          <ModelSelector />
 
-        <motion.button
-          type="button"
-          onClick={handleSubmit}
-          disabled={multipleSheets}
-          data-testid="composer-action"
-          whileHover={{ y: -1, scale: 1.01 }}
-          whileTap={{ scale: 0.96 }}
-          transition={KINETIC_SPRING}
-          className={cn(
-            "group inline-flex h-[44px] w-[96px] items-center justify-center overflow-hidden rounded-[10px] border-0 font-sans text-[16px] font-medium leading-normal outline-none transition-colors duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] focus:outline-none focus-visible:outline-none",
-            isProcessing || isAttached
-              ? "bg-[var(--graphite)] text-[var(--porcelain)] hover:bg-[var(--graphite)]/90"
-              : "bg-[var(--titanium)] text-[var(--graphite)] hover:bg-[var(--alloy)]/55"
-          )}
-        >
+          <motion.button
+            type="button"
+            onClick={handleSubmit}
+            disabled={multipleSheets}
+            data-testid="composer-action"
+            whileHover={{ y: -1, scale: 1.01 }}
+            whileTap={{ scale: 0.96 }}
+            transition={KINETIC_SPRING}
+            className={cn(
+              "group inline-flex h-[40px] w-[82px] items-center justify-center overflow-hidden rounded-[10px] border-0 font-sans text-[15px] font-medium leading-normal outline-none transition-colors duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] focus:outline-none focus-visible:outline-none sm:h-[44px] sm:w-[96px] sm:text-[16px]",
+              isProcessing || isAttached
+                ? "bg-[var(--graphite)] text-[var(--porcelain)] hover:bg-[var(--graphite)]/90"
+                : "bg-[var(--titanium)] text-[var(--graphite)] hover:bg-[var(--alloy)]/55"
+            )}
+          >
           <AnimatePresence mode="wait" initial={false}>
             {isProcessing ? (
               <motion.span
@@ -335,7 +336,8 @@ export function KineticComposer({
               </motion.span>
             )}
           </AnimatePresence>
-        </motion.button>
+          </motion.button>
+        </div>
       </div>
     </motion.div>
   );
