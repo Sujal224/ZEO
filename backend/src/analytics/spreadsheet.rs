@@ -3,6 +3,7 @@
 
 use crate::{
     auth::sha256_hex,
+    clock::utc_now_iso8601,
     repositories::{
         documents_repo::{self, AuthorizedRevision, DocumentSchemaBundle},
         persistence_repo::{self, NewAnalyticsPlan, NewResultProvenance},
@@ -15,8 +16,8 @@ use tokio_util::sync::CancellationToken;
 use zeo_engine::{
     EngineRequest, OutcomeKind, OutputKind,
     analytics::{
-        DatasetSheetSchema,
-        planner::plan_question,
+        AnalyticsLimits, DatasetSheetSchema,
+        planner::{PlanningOutcome, plan_analytics_request},
         result::render,
         workbook::{SheetCandidate, SheetSelection, resolve_visible_sheet},
     },
@@ -26,6 +27,7 @@ use zeo_security::RequestId;
 use super::finance_service::{
     FinancialAnalysisRequest, detect_chat_financial_spec, run_financial_analysis,
 };
+use super::plan_service::{ModelPlanInput, ModelPlanOutcome, propose_and_validate_model_plan};
 use super::query_service::execute_plan;
 
 pub(crate) struct Answer {
@@ -43,6 +45,21 @@ fn clarify(message: &str, mut frames: Vec<Value>) -> Answer {
         outcome: OutcomeKind::Clarification,
         reference: None,
     }
+}
+
+fn clarify_with_formula_note(
+    mut message: String,
+    resolved_frame: Value,
+    formula_frame: Option<Value>,
+) -> Answer {
+    let mut frames = vec![resolved_frame];
+    if let Some(fw) = formula_frame {
+        frames.push(fw);
+        message.push_str(
+            " Unsupported cached formulas require explicit approval; blocked formulas cannot be queried.",
+        );
+    }
+    clarify(&message, frames)
 }
 
 fn workbook_resolved_frame(
@@ -359,15 +376,79 @@ pub(crate) async fn answer(
         }
     }
 
-    let Some(plan) = plan_question(question, &ds.dataset_id, doc.revision_number, schema) else {
-        let mut clarify_frames = vec![resolved_frame];
-        if let Some(fw) = formula_frame {
-            clarify_frames.push(fw);
+    let reference_date = utc_now_iso8601()
+        .get(..10)
+        .unwrap_or("2026-01-01")
+        .to_owned();
+    let limits = AnalyticsLimits::default();
+    let local_outcome = plan_analytics_request(
+        question,
+        &ds.dataset_id,
+        doc.revision_number,
+        schema,
+        Some(&reference_date),
+        None,
+        &limits,
+    );
+
+    let (plan, assumptions) = match local_outcome {
+        PlanningOutcome::Planned {
+            plan,
+            source: _,
+            assumptions,
+        } => (*plan, assumptions),
+        PlanningOutcome::NeedsClarification { message } => {
+            let outcome = propose_and_validate_model_plan(
+                state,
+                ModelPlanInput {
+                    question,
+                    dataset_id: &ds.dataset_id,
+                    revision: doc.revision_number,
+                    schema,
+                    reference_date: &reference_date,
+                    prior_plan: None,
+                    limits: &limits,
+                },
+                Some(&cancel),
+            )
+            .await;
+
+            match outcome {
+                ModelPlanOutcome::Planned { plan, assumptions } => (*plan, assumptions),
+                ModelPlanOutcome::Cancelled => return Err(()),
+                ModelPlanOutcome::Unavailable => {
+                    return Ok(clarify_with_formula_note(
+                        message,
+                        resolved_frame,
+                        formula_frame,
+                    ));
+                }
+                ModelPlanOutcome::Timeout => {
+                    return Ok(clarify_with_formula_note(
+                        "The planning assistant timed out. Please rephrase with explicit column names."
+                            .to_owned(),
+                        resolved_frame,
+                        formula_frame,
+                    ));
+                }
+                ModelPlanOutcome::InvalidOutput => {
+                    return Ok(clarify_with_formula_note(
+                        "The planning assistant returned an invalid plan. Please rephrase with explicit column names."
+                            .to_owned(),
+                        resolved_frame,
+                        formula_frame,
+                    ));
+                }
+                ModelPlanOutcome::ValidationFailed => {
+                    return Ok(clarify_with_formula_note(
+                        "The proposed plan failed safety validation. Please clarify your question using visible column names."
+                            .to_owned(),
+                        resolved_frame,
+                        formula_frame,
+                    ));
+                }
+            }
         }
-        return Ok(clarify(
-            "Please name one column with stored or verified values and an operation, such as “Sum revenue by quarter for 2026” or “Count rows”. Unsupported cached formulas require explicit approval; blocked formulas cannot be queried.",
-            clarify_frames,
-        ));
     };
 
     let result = execute_plan(
@@ -430,6 +511,7 @@ pub(crate) async fn answer(
         "none"
     };
     let plan_json = serde_json::to_string(&plan).unwrap_or_else(|_| "{}".into());
+    let assumptions_json = serde_json::to_string(&assumptions).unwrap_or_else(|_| "[]".into());
     let warnings_json = serde_json::to_string(&result.warnings).unwrap_or_else(|_| "[]".into());
     let plan_id = persistence_repo::save_analytics_plan(
         pool,
@@ -445,7 +527,7 @@ pub(crate) async fn answer(
             plan_hash: &result.plan_hash,
             compiler_version: &result.compiler_version,
             plan_json: &plan_json,
-            assumptions_json: "[]",
+            assumptions_json: &assumptions_json,
             warnings_json: &warnings_json,
             formula_status,
         },

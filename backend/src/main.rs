@@ -6,10 +6,12 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use zeo_backend::{
     AppConfig, AppState, BlobStore, Database, DatabaseStatus, HttpChatConfig, HttpChatProvider,
-    HttpEmbedder, HttpEmbedderConfig, KnowledgeStore, KnowledgeStoreRetriever, LocalBlobStore,
-    QdrantKnowledgeStore, UnconfiguredBlobStore, UnconfiguredKnowledgeStore, build_router,
-    ingestion_worker, shutdown, telemetry,
+    HttpEmbedder, HttpEmbedderConfig, HttpSchemaPlanner, HttpSchemaPlannerConfig, KnowledgeStore,
+    KnowledgeStoreRetriever, LocalBlobStore, MODEL_PLAN_TIMEOUT, QdrantKnowledgeStore,
+    UnconfiguredBlobStore, UnconfiguredKnowledgeStore, build_router, ingestion_worker, shutdown,
+    telemetry,
 };
+use zeo_engine::analytics::planner::{SchemaOnlyPlannerPort, UnconfiguredSchemaPlanner};
 use zeo_engine::{
     Embedder, EnginePort, IngestionLimits, RagConfig, RagEngine, UnavailableEngine,
     UnconfiguredEmbedder,
@@ -158,6 +160,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "background ingestion worker started"
         );
 
+        let schema_planner: Arc<dyn SchemaOnlyPlannerPort> = if let (Some(base_url), Some(model)) =
+            (&config.chat_base_url, &config.chat_model)
+        {
+            let planner = HttpSchemaPlanner::new(HttpSchemaPlannerConfig {
+                base_url: base_url.clone(),
+                api_key: config.chat_api_key.clone(),
+                model: model.clone(),
+                timeout: config.chat_timeout().min(MODEL_PLAN_TIMEOUT),
+            })?;
+            tracing::info!(model = %model, "HTTP schema-only analytics planner configured");
+            Arc::new(planner)
+        } else {
+            tracing::warn!(
+                "CHAT_BASE_URL/CHAT_MODEL unset; schema-only analytics planner stays unconfigured"
+            );
+            Arc::new(UnconfiguredSchemaPlanner)
+        };
+
         let state = AppState::new(
             Arc::clone(&config),
             engine,
@@ -167,6 +187,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_database(db.clone())
         .with_knowledge(knowledge)
         .with_embedder(embedder)
+        .with_schema_planner(schema_planner)
         .with_blob_store(blobs);
         (state, Some(db), Some(worker_handle))
     } else {
