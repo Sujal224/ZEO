@@ -565,3 +565,257 @@ async fn compound_filters_relative_periods_ranking_having_followups_and_schema_o
     db.close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn spreadsheet_chat_gates_formula_disclaimer_and_routes_through_planner()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDirGuard::new("zeo-sheet-chat-plan");
+    let db = Database::connect(&tmp.sqlite_url(), 3, 5_000).await?;
+    db.migrate().await?;
+
+    let blobs = Arc::new(LocalBlobStore::open(tmp.blob_dir())?);
+    let mock_planner = Arc::new(MockSchemaPlanner::new());
+    let alice = auth_repo::upsert_owner(db.pool(), "oidc|alice", "Alice").await?;
+    let sess_a = issue_session(&db, alice, 3600)
+        .await
+        .map_err(|e| e.to_string())?;
+    let cookie_a = format!("zeo_session={}", sess_a.raw_session_token);
+
+    let cfg = Arc::new(config_with(&[("ZEO_ENV", "test")])?);
+    let app = build_router(
+        AppState::new(
+            cfg,
+            Arc::new(UnavailableEngine::default()),
+            DatabaseStatus::Ready,
+            CancellationToken::new(),
+        )
+        .with_database(db.clone())
+        .with_blob_store(Arc::clone(&blobs) as Arc<dyn BlobStore>)
+        .with_schema_planner(Arc::clone(&mock_planner) as Arc<dyn SchemaOnlyPlannerPort>),
+    );
+
+    let xlsx = build_sales_regions_xlsx()?;
+    let boundary = "chatplanboundary";
+    let up = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents")
+                .header("cookie", &cookie_a)
+                .header(CSRF_HEADER_NAME, &sess_a.csrf_token)
+                .header(IDEMPOTENCY_KEY_HEADER, "idem-chat-plan-001")
+                .header(
+                    "content-type",
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(multipart_body(boundary, "Sales.xlsx", &xlsx)))?,
+        )
+        .await?;
+    assert_eq!(up.status(), StatusCode::ACCEPTED);
+    let doc_id = read_json(up).await?["document_id"]
+        .as_str()
+        .ok_or("missing doc_id")?
+        .to_owned();
+
+    let step = process_next_job(
+        &db,
+        Arc::clone(&blobs) as Arc<dyn BlobStore>,
+        Arc::new(UnconfiguredKnowledgeStore),
+        Arc::new(UnconfiguredEmbedder::default()) as Arc<dyn Embedder>,
+        &IngestionLimits::default(),
+    )
+    .await?;
+    assert!(matches!(step, WorkerStepResult::Published { .. }));
+
+    let schema_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/documents/{doc_id}/schema"))
+                .header("cookie", &cookie_a)
+                .body(Body::empty())?,
+        )
+        .await?;
+    let ds_id = read_json(schema_resp).await?["sheets"][0]["dataset_id"]
+        .as_str()
+        .ok_or("missing dataset_id")?
+        .to_owned();
+
+    let cv =
+        zeo_backend::repositories::conversations_repo::create_conversation(db.pool(), alice, None)
+            .await?;
+
+    let send_chat = |idem: &str, message: &str| {
+        let app = app.clone();
+        let cookie_a = cookie_a.clone();
+        let csrf = sess_a.csrf_token.clone();
+        let cv_id = cv.id.clone();
+        let doc_id = doc_id.clone();
+        let idem = idem.to_owned();
+        let message = message.to_owned();
+        async move {
+            let payload = serde_json::json!({
+                "conversation_id": cv_id,
+                "source_ids": [doc_id],
+                "mode": "analytics",
+                "message": message,
+                "output": ["text", "table"]
+            });
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/chat")
+                        .header("cookie", &cookie_a)
+                        .header(CSRF_HEADER_NAME, &csrf)
+                        .header(IDEMPOTENCY_KEY_HEADER, idem)
+                        .header("content-type", "application/json")
+                        .body(Body::from(payload.to_string()))?,
+                )
+                .await?;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let raw = String::from_utf8(resp.into_body().collect().await?.to_bytes().to_vec())?;
+            let events: Vec<Value> = raw
+                .lines()
+                .filter_map(|l| l.strip_prefix("data:"))
+                .map(serde_json::from_str::<Value>)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok::<Vec<Value>, Box<dyn std::error::Error>>(events)
+        }
+    };
+
+    // 1. Formula-free sheet + unconfigured/unavailable planner => clarification WITHOUT formula disclaimer.
+    let ev1 = send_chat(
+        "idem-chat-1",
+        "Tell me something interesting about these numbers",
+    )
+    .await?;
+    let text1: String = ev1
+        .iter()
+        .filter(|e| e["type"] == "text.delta")
+        .filter_map(|e| e["text"].as_str())
+        .collect();
+    assert!(!text1.is_empty(), "expected clarification text.delta");
+    assert!(!text1.contains("Unsupported cached formulas"));
+    assert!(!text1.contains("blocked formulas"));
+    assert_eq!(mock_planner.calls.load(Ordering::SeqCst), 1);
+
+    // Verify planner received schema + scope only, never raw row values.
+    let captured_req = mock_planner
+        .last_request
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .ok_or("missing captured request")?;
+    assert_eq!(captured_req.dataset_id.as_deref(), Some(ds_id.as_str()));
+    assert_eq!(captured_req.revision, Some(1));
+    let sent_json = serde_json::to_string(&captured_req)?;
+    assert!(!sent_json.contains("Online Enterprise"));
+    assert!(!sent_json.contains("200000"));
+    assert!(sent_json.contains("RevenuePaise"));
+
+    // 2. Schema-only planner returns valid scoped plan => executed and answered via chat!
+    mock_planner.set_response(Ok(ProposedModelPlan {
+        plan: AnalyticsPlan {
+            dataset_id: ds_id.clone(),
+            revision: 1,
+            sheet_id: "s1".to_owned(),
+            dimensions: vec![],
+            measures: vec![MeasureSpec {
+                column: Some("c4".to_owned()),
+                op: MeasureOp::Sum,
+                alias: "metric".to_owned(),
+            }],
+            filters: vec![FilterSpec {
+                column: "c2".to_owned(),
+                op: FilterOp::Eq,
+                value: Some(FilterValue::Text("West".to_owned())),
+            }],
+            filter_expr: None,
+            having: vec![],
+            order: vec![],
+            limit: 10,
+            allow_cached_formulas: false,
+        },
+        assumptions: vec!["Filtered Region to West".to_owned()],
+    }));
+    let ev2 = send_chat("idem-chat-2", "How much did West make overall").await?;
+    assert!(
+        ev2.iter().any(|e| e["type"] == "table"),
+        "expected table frame from planner fallback, got: {ev2:?}"
+    );
+    let done2 = ev2
+        .iter()
+        .find(|e| e["type"] == "run.completed")
+        .ok_or("missing run.completed event")?;
+    assert_eq!(done2["outcome"], "answer");
+
+    // 3. Cross-dataset proposal from planner is rejected fail-closed without formula disclaimer.
+    mock_planner.set_response(Ok(ProposedModelPlan {
+        plan: AnalyticsPlan {
+            dataset_id: "ds_other_owner".to_owned(),
+            revision: 1,
+            sheet_id: "s1".to_owned(),
+            dimensions: vec![],
+            measures: vec![MeasureSpec {
+                column: Some("c4".to_owned()),
+                op: MeasureOp::Sum,
+                alias: "metric".to_owned(),
+            }],
+            filters: vec![],
+            filter_expr: None,
+            having: vec![],
+            order: vec![],
+            limit: 10,
+            allow_cached_formulas: false,
+        },
+        assumptions: vec![],
+    }));
+    let ev3 = send_chat("idem-chat-3", "Another vague phrasing").await?;
+    let done3 = ev3
+        .iter()
+        .find(|e| e["type"] == "run.completed")
+        .ok_or("missing run.completed event")?;
+    assert_eq!(done3["outcome"], "clarification");
+    let text3: String = ev3
+        .iter()
+        .filter(|e| e["type"] == "text.delta")
+        .filter_map(|e| e["text"].as_str())
+        .collect();
+    assert!(!text3.is_empty(), "expected clarification text.delta");
+    assert!(!text3.contains("Unsupported cached formulas"));
+
+    // 4. Positive formula-warning case: when the sheet has formula warnings, clarification
+    //    MUST include the cached/blocked formula disclaimer sentence.
+    sqlx::query(
+        "UPDATE datasets SET warnings_json = '[\"FORMULA_CACHE_CONSENT_REQUIRED:c4\"]' WHERE id = ?1",
+    )
+    .bind(&ds_id)
+    .execute(db.pool())
+    .await?;
+    let ev4 = send_chat("idem-chat-4", "Tell me something ambiguous here").await?;
+    let done4 = ev4
+        .iter()
+        .find(|e| e["type"] == "run.completed")
+        .ok_or("missing run.completed event")?;
+    assert_eq!(done4["outcome"], "clarification");
+    assert!(
+        ev4.iter().any(|e| e["type"] == "formula.warning"),
+        "expected formula.warning frame when dataset has formula warnings"
+    );
+    let text4: String = ev4
+        .iter()
+        .filter(|e| e["type"] == "text.delta")
+        .filter_map(|e| e["text"].as_str())
+        .collect();
+    assert!(
+        text4.contains(
+            "Unsupported cached formulas require explicit approval; blocked formulas cannot be queried."
+        ),
+        "expected formula disclaimer when formula_frame is present, got: {text4}"
+    );
+
+    db.close().await;
+    Ok(())
+}

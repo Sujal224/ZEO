@@ -59,9 +59,24 @@ pub struct SchemaOnlyPlanRequest {
     pub question: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u32>,
     pub sheet_schemas: Vec<DatasetSheetSchema>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prior_plan: Option<PriorPlanSummary>,
+}
+
+impl SchemaOnlyPlanRequest {
+    /// Attach authorized opaque scope identifiers (`dataset_id`, `revision`) so a
+    /// schema-only model planner can echo them back for strict scope validation.
+    #[must_use]
+    pub fn with_scope(mut self, dataset_id: &str, revision: u32) -> Self {
+        self.dataset_id = Some(dataset_id.to_owned());
+        self.revision = Some(revision);
+        self
+    }
 }
 
 /// Structured proposal returned by a schema-only model planner (always untrusted until validated).
@@ -144,6 +159,8 @@ pub fn build_schema_only_request(
     SchemaOnlyPlanRequest {
         question: question.trim().to_owned(),
         reference_date: reference_date.map(str::to_owned),
+        dataset_id: None,
+        revision: None,
         sheet_schemas: redacted_schemas,
         prior_plan: prior,
     }

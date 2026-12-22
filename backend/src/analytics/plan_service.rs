@@ -9,6 +9,7 @@
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 use zeo_engine::analytics::compiler::compile_plan;
 use zeo_engine::analytics::planner::{
     PlanningError, PlanningOutcome, PlanningSource, build_schema_only_request, parse_iso_date,
@@ -23,8 +24,117 @@ use crate::repositories::persistence_repo::{self, NewAnalyticsPlan};
 use crate::repositories::{RepoError, documents_repo};
 use crate::state::AppState;
 
-const MODEL_PLAN_TIMEOUT: Duration = Duration::from_secs(10);
+/// Single source of truth for bounded schema-only model planning timeout.
+pub const MODEL_PLAN_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_PLAN_MESSAGE_CHARS: usize = 2_000;
+
+/// Inputs for one bounded schema-only planning fallback call.
+pub(crate) struct ModelPlanInput<'a> {
+    pub question: &'a str,
+    pub dataset_id: &'a str,
+    pub revision: u32,
+    pub schema: &'a DatasetSheetSchema,
+    pub reference_date: &'a str,
+    pub prior_plan: Option<&'a AnalyticsPlan>,
+    pub limits: &'a AnalyticsLimits,
+}
+
+/// Typed outcome of a schema-only planning fallback call, letting HTTP and SSE callers
+/// preserve their exact error/clarification contracts without duplicating validation logic.
+pub(crate) enum ModelPlanOutcome {
+    Planned {
+        plan: Box<AnalyticsPlan>,
+        assumptions: Vec<String>,
+    },
+    Unavailable,
+    Timeout,
+    InvalidOutput,
+    ValidationFailed,
+    Cancelled,
+}
+
+/// Invoke at most one bounded schema-only planner call (never rows, cell values, formulas,
+/// caches, paths, secrets, or column notes), honor optional cancellation, log sanitized
+/// rejection diagnostics, and deterministically validate the returned plan.
+pub(crate) async fn propose_and_validate_model_plan(
+    state: &AppState,
+    input: ModelPlanInput<'_>,
+    cancel: Option<&CancellationToken>,
+) -> ModelPlanOutcome {
+    let safe_req = build_schema_only_request(
+        input.question,
+        Some(input.reference_date),
+        std::slice::from_ref(input.schema),
+        input.prior_plan,
+    )
+    .with_scope(input.dataset_id, input.revision);
+
+    let planner_res = match cancel {
+        Some(token) => tokio::select! {
+            _ = token.cancelled() => return ModelPlanOutcome::Cancelled,
+            res = tokio::time::timeout(
+                MODEL_PLAN_TIMEOUT,
+                state.schema_planner.propose_plan(safe_req),
+            ) => res,
+        },
+        None => {
+            tokio::time::timeout(
+                MODEL_PLAN_TIMEOUT,
+                state.schema_planner.propose_plan(safe_req),
+            )
+            .await
+        }
+    };
+
+    let proposed = match planner_res {
+        Ok(Ok(p)) => p,
+        Ok(Err(PlanningError::Unavailable)) => return ModelPlanOutcome::Unavailable,
+        Ok(Err(PlanningError::Timeout)) | Err(_) => {
+            tracing::warn!(
+                dataset_id = input.dataset_id,
+                revision = input.revision,
+                sheet_id = %input.schema.sheet_id,
+                timeout_secs = MODEL_PLAN_TIMEOUT.as_secs(),
+                "schema-only model plan timed out"
+            );
+            return ModelPlanOutcome::Timeout;
+        }
+        Ok(Err(PlanningError::InvalidOutput { reason })) => {
+            tracing::warn!(
+                dataset_id = input.dataset_id,
+                revision = input.revision,
+                sheet_id = %input.schema.sheet_id,
+                reason = %reason,
+                "schema-only model plan returned invalid output"
+            );
+            return ModelPlanOutcome::InvalidOutput;
+        }
+    };
+
+    match validate_proposed_plan(
+        &proposed,
+        input.dataset_id,
+        input.revision,
+        input.schema,
+        input.limits,
+    ) {
+        Ok(plan) => ModelPlanOutcome::Planned {
+            plan: Box::new(plan),
+            assumptions: proposed.assumptions,
+        },
+        Err(err) => {
+            tracing::warn!(
+                dataset_id = input.dataset_id,
+                revision = input.revision,
+                sheet_id = %input.schema.sheet_id,
+                error_code = err.error_code(),
+                error = %err,
+                "schema-only model plan rejected by safety validator"
+            );
+            ModelPlanOutcome::ValidationFailed
+        }
+    }
+}
 
 /// Request body accepted by `POST /api/v1/analytics/plan`.
 #[derive(Debug, Deserialize)]
@@ -175,53 +285,43 @@ pub(crate) async fn preview_plan(
                 return Ok(clarification_response(message, warnings));
             }
             // One bounded schema-only call (zero rows, cells, formulas, caches, paths, secrets, notes).
-            let safe_req = build_schema_only_request(
-                &req.message,
-                Some(&reference_date),
-                std::slice::from_ref(&schema),
-                effective_previous_plan.as_ref(),
-            );
-            let proposed = match tokio::time::timeout(
-                MODEL_PLAN_TIMEOUT,
-                state.schema_planner.propose_plan(safe_req),
+            match propose_and_validate_model_plan(
+                state,
+                ModelPlanInput {
+                    question: &req.message,
+                    dataset_id: &req.dataset_id,
+                    revision: req.revision,
+                    schema: &schema,
+                    reference_date: &reference_date,
+                    prior_plan: effective_previous_plan.as_ref(),
+                    limits: &limits,
+                },
+                None,
             )
             .await
             {
-                Ok(Ok(p)) => p,
-                Ok(Err(PlanningError::Unavailable)) => {
+                ModelPlanOutcome::Planned { plan, assumptions } => {
+                    (*plan, PlanningSource::ModelSchemaOnly, assumptions)
+                }
+                ModelPlanOutcome::Unavailable => {
                     return Ok(clarification_response(message, warnings));
                 }
-                Ok(Err(PlanningError::Timeout)) | Err(_) => {
+                ModelPlanOutcome::Timeout | ModelPlanOutcome::Cancelled => {
                     return Err(AppError::DeadlineExceeded { request_id });
                 }
-                Ok(Err(PlanningError::InvalidOutput { .. })) => {
+                ModelPlanOutcome::InvalidOutput => {
                     return Ok(clarification_response(
                         "The planning assistant returned an invalid plan. Please rephrase with explicit column names.".to_owned(),
                         warnings,
                     ));
                 }
-            };
-
-            let validated = match validate_proposed_plan(
-                &proposed,
-                &req.dataset_id,
-                req.revision,
-                &schema,
-                &limits,
-            ) {
-                Ok(p) => p,
-                Err(_) => {
+                ModelPlanOutcome::ValidationFailed => {
                     return Ok(clarification_response(
                         "The proposed plan failed safety validation. Please clarify your question using visible column names.".to_owned(),
                         warnings,
                     ));
                 }
-            };
-            (
-                validated,
-                PlanningSource::ModelSchemaOnly,
-                proposed.assumptions,
-            )
+            }
         }
     };
 
