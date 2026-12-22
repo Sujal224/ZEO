@@ -1,0 +1,5 @@
+# Keep SQLite migration files strictly LF across Windows, macOS, Linux, and CI
+# so sqlx SHA-384 checksums never drift between checkouts.
+*.sql text eol=lf
+*.sh text eol=lf
+*.ps1 text eol=crlf
