@@ -45,6 +45,8 @@ async fn build_two_table_snapshot() -> Result<Vec<u8>, Box<dyn std::error::Error
                     null_count: 0,
                     has_formulas: false,
                     formula_status: zeo_engine::analytics::FormulaColumnStatus::None,
+                    precision: zeo_engine::analytics::PrecisionStatus::Exact,
+                    exact_scale: None,
                     notes: None,
                 },
                 DatasetColumnSchema {
@@ -58,6 +60,8 @@ async fn build_two_table_snapshot() -> Result<Vec<u8>, Box<dyn std::error::Error
                     null_count: 0,
                     has_formulas: false,
                     formula_status: zeo_engine::analytics::FormulaColumnStatus::None,
+                    precision: zeo_engine::analytics::PrecisionStatus::Exact,
+                    exact_scale: Some(0),
                     notes: None,
                 },
                 DatasetColumnSchema {
@@ -71,6 +75,8 @@ async fn build_two_table_snapshot() -> Result<Vec<u8>, Box<dyn std::error::Error
                     null_count: 0,
                     has_formulas: false,
                     formula_status: zeo_engine::analytics::FormulaColumnStatus::None,
+                    precision: zeo_engine::analytics::PrecisionStatus::Exact,
+                    exact_scale: None,
                     notes: None,
                 },
             ],
@@ -110,6 +116,7 @@ async fn build_two_table_snapshot() -> Result<Vec<u8>, Box<dyn std::error::Error
                 ],
             ),
         ],
+        exact_tokens: Default::default(),
     };
 
     let sealed = build_snapshot_sqlite(&sheet).await?;

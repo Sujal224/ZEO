@@ -11,4 +11,6 @@ pub use manifest::{
     resolve_visible_sheet,
 };
 pub use relationships::{profile_join_pair, suggest_workbook_relationships};
-pub use snapshot::{build_workbook_snapshot_sqlite, verify_workbook_snapshot};
+pub use snapshot::{
+    EXACT_TOKENS_TABLE, build_workbook_snapshot_sqlite, read_exact_tokens, verify_workbook_snapshot,
+};

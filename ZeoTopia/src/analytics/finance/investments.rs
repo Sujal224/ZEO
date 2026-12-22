@@ -315,22 +315,9 @@ pub fn amortization_summary(
     })
 }
 
-/// Parse an ISO `YYYY-MM-DD` date into a serial day count (Howard Hinnant's civil algorithm).
+/// Parse an ISO `YYYY-MM-DD` (or `YYYY-MM-DDTHH:MM:...`) date into a serial day count.
 pub fn parse_iso_date_days(raw: &str) -> Option<i64> {
-    let trimmed = raw.trim();
-    let date_part = trimmed.split('T').next().unwrap_or(trimmed);
-    let mut parts = date_part.split('-');
-    let y: i32 = parts.next()?.parse().ok()?;
-    let m: u32 = parts.next()?.parse().ok()?;
-    let d: u32 = parts.next()?.parse().ok()?;
-    if parts.next().is_some() || !(1900..=9999).contains(&y) || !(1..=12).contains(&m) {
-        return None;
-    }
-    let max_d = days_in_month(y, m);
-    if d == 0 || d > max_d {
-        return None;
-    }
-    Some(days_from_civil(y, m, d))
+    crate::analytics::calculation::dates::parse_iso_datetime_days(raw)
 }
 
 fn parse_dated_flows(flows: &[DatedCashFlow]) -> Result<Vec<(i64, f64)>, SolverError> {
@@ -504,29 +491,4 @@ where
         }
     }
     Some(0.5 * (lo + hi))
-}
-
-fn days_in_month(y: i32, m: u32) -> u32 {
-    match m {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0) {
-                29
-            } else {
-                28
-            }
-        }
-        _ => 30,
-    }
-}
-
-fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
-    let y = i64::from(y) - i64::from(m <= 2);
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = i64::from(m) + if m > 2 { -3 } else { 9 };
-    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }

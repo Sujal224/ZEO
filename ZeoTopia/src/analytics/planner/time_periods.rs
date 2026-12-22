@@ -3,6 +3,9 @@
 //! Pure engine logic never reads the system clock implicitly: callers supply an explicit
 //! `reference_date` (`YYYY-MM-DD`) so plans remain 100% reproducible across reruns and tests.
 
+use crate::analytics::calculation::dates::{
+    days_from_civil, format_civil, format_days, parse_strict_iso_date,
+};
 use crate::analytics::{FilterOp, FilterSpec, FilterValue};
 
 /// Inclusive-start / exclusive-end ISO-8601 date range resolved from a relative period phrase.
@@ -35,18 +38,7 @@ impl ResolvedPeriod {
 /// Parse a strict `YYYY-MM-DD` calendar date validating month and day bounds (including leap years).
 #[must_use]
 pub fn parse_iso_date(raw: &str) -> Option<(i32, u32, u32)> {
-    let b = raw.trim().as_bytes();
-    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
-        return None;
-    }
-    let year: i32 = std::str::from_utf8(&b[0..4]).ok()?.parse().ok()?;
-    let month: u32 = std::str::from_utf8(&b[5..7]).ok()?.parse().ok()?;
-    let day: u32 = std::str::from_utf8(&b[8..10]).ok()?.parse().ok()?;
-    if !(1000..=9999).contains(&year) || !(1..=12).contains(&month) {
-        return None;
-    }
-    let max_day = days_in_month(year, month);
-    (1..=max_day).contains(&day).then_some((year, month, day))
+    parse_strict_iso_date(raw)
 }
 
 /// Extract and resolve a supported relative period phrase from `lower_question`
@@ -207,57 +199,9 @@ fn strip_phrase(haystack: &str, phrase: &str) -> Option<String> {
     None
 }
 
-const fn is_leap_year(y: i32) -> bool {
-    (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
-}
-
-const fn days_in_month(y: i32, m: u32) -> u32 {
-    match m {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if is_leap_year(y) => 29,
-        2 => 28,
-        _ => 30,
-    }
-}
-
 fn add_months(year: i32, month: u32, delta: i32) -> (i32, u32) {
     let total = (year * 12) + (i32::try_from(month).unwrap_or(1) - 1) + delta;
     let ny = total.div_euclid(12);
     let nm = u32::try_from(total.rem_euclid(12) + 1).unwrap_or(1);
     (ny, nm)
-}
-
-fn format_civil(y: i32, m: u32, d: u32) -> String {
-    format!("{y:04}-{m:02}-{d:02}")
-}
-
-fn format_days(z: i64) -> String {
-    let (y, m, d) = civil_from_days(z);
-    format_civil(y, m, d)
-}
-
-// Howard Hinnant's exact proleptic Gregorian civil/days conversions.
-const fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
-    let y = y as i64 - if m <= 2 { 1 } else { 0 };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let m_i = m as i64;
-    let doy = (153 * (m_i + if m_i > 2 { -3 } else { 9 }) + 2) / 5 + d as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-const fn civil_from_days(z: i64) -> (i32, u32, u32) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = mp + if mp < 10 { 3 } else { -9 };
-    let final_y = y + if m <= 2 { 1 } else { 0 };
-    (final_y as i32, m as u32, d as u32)
 }

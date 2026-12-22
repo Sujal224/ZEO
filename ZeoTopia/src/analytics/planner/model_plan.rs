@@ -136,6 +136,23 @@ pub struct ValidatedCompositeSection {
     pub plan: AnalyticsPlan,
 }
 
+/// Category explaining why a composite proposal could not produce any valid section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompositeRejectionKind {
+    /// Proposal had no `sections` and no legacy `plan`.
+    Empty,
+    /// Proposal included sections, but every section failed safety validation.
+    AllInvalid,
+}
+
+/// Structured rejection preserving sanitized omission notes and failure reasons.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompositeRejection {
+    pub kind: CompositeRejectionKind,
+    pub omitted: Vec<String>,
+    pub reasons: Vec<String>,
+}
+
 /// Validated composite plan returned by `validate_composite_plan`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValidatedCompositePlan {
@@ -220,6 +237,8 @@ pub fn build_schema_only_request(
                     null_count: c.null_count,
                     has_formulas: c.has_formulas,
                     formula_status: c.formula_status,
+                    precision: c.precision,
+                    exact_scale: c.exact_scale,
                     // Strip notes so free-form text can never leak sample values.
                     notes: None,
                 })
@@ -432,17 +451,34 @@ pub fn validate_proposed_plan(
     Ok(plan)
 }
 
-/// Validate each proposed section independently (fail-closed per section).
-/// Returns `Ok` if at least one section passes all safety checks; skipped sections
-/// are recorded transparently in `omitted` so partial valid answers still succeed.
-pub fn validate_composite_plan(
+fn sanitize_note_list(items: &[String], max_items: usize) -> Vec<String> {
+    items
+        .iter()
+        .map(|s| s.trim().chars().take(180).collect::<String>())
+        .filter(|s| !s.is_empty())
+        .take(max_items)
+        .collect()
+}
+
+/// Validate each proposed section independently (fail-closed per section) while
+/// preserving structured omissions, over-budget notes, and rejection reasons.
+pub fn validate_composite_plan_detailed(
     proposed: &ProposedCompositePlan,
     authorized_dataset_id: &str,
     authorized_revision: u32,
     authorized_sheet: &DatasetSheetSchema,
     limits: &AnalyticsLimits,
-) -> Result<ValidatedCompositePlan, AnalyticsError> {
+) -> Result<ValidatedCompositePlan, CompositeRejection> {
+    let mut omitted = sanitize_note_list(&proposed.omitted, 8);
+    let total_proposed = proposed.sections.len();
+
     let raw_sections: Vec<CompositeSectionPlan> = if !proposed.sections.is_empty() {
+        if total_proposed > MAX_COMPOSITE_SECTIONS && omitted.len() < 8 {
+            omitted.push(format!(
+                "Skipped {} extra section(s) beyond the limit of {MAX_COMPOSITE_SECTIONS}.",
+                total_proposed - MAX_COMPOSITE_SECTIONS
+            ));
+        }
         proposed
             .sections
             .iter()
@@ -456,19 +492,15 @@ pub fn validate_composite_plan(
             plan: single.clone(),
         }]
     } else {
-        return Err(AnalyticsError::InvalidPlan {
-            reason: "composite proposal contains no sections".to_owned(),
+        return Err(CompositeRejection {
+            kind: CompositeRejectionKind::Empty,
+            omitted,
+            reasons: vec!["composite proposal contains no sections".to_owned()],
         });
     };
 
     let mut valid_sections = Vec::with_capacity(raw_sections.len());
-    let mut omitted: Vec<String> = proposed
-        .omitted
-        .iter()
-        .map(|s| s.trim().chars().take(180).collect::<String>())
-        .filter(|s| !s.is_empty())
-        .take(8)
-        .collect();
+    let mut reasons = Vec::new();
 
     for section in raw_sections {
         let title: String = section.title.trim().chars().take(80).collect();
@@ -493,7 +525,10 @@ pub fn validate_composite_plan(
                 visual: section.visual,
                 plan,
             }),
-            Err(_) => {
+            Err(err) => {
+                if reasons.len() < 6 {
+                    reasons.push(format!("{display_title}: {err}"));
+                }
                 if omitted.len() < 8 {
                     omitted.push(format!(
                         "Skipped \"{display_title}\" because it did not pass schema validation."
@@ -504,23 +539,45 @@ pub fn validate_composite_plan(
     }
 
     if valid_sections.is_empty() {
-        return Err(AnalyticsError::InvalidPlan {
-            reason: "no proposed sections passed safety validation".to_owned(),
+        return Err(CompositeRejection {
+            kind: CompositeRejectionKind::AllInvalid,
+            omitted,
+            reasons,
         });
     }
 
-    let assumptions: Vec<String> = proposed
-        .assumptions
-        .iter()
-        .map(|s| s.trim().chars().take(180).collect::<String>())
-        .filter(|s| !s.is_empty())
-        .take(12)
-        .collect();
+    let assumptions = sanitize_note_list(&proposed.assumptions, 12);
 
     Ok(ValidatedCompositePlan {
         sections: valid_sections,
         assumptions,
         omitted,
+    })
+}
+
+/// Validate each proposed section independently (fail-closed per section).
+/// Returns `Ok` if at least one section passes all safety checks; skipped sections
+/// are recorded transparently in `omitted` so partial valid answers still succeed.
+pub fn validate_composite_plan(
+    proposed: &ProposedCompositePlan,
+    authorized_dataset_id: &str,
+    authorized_revision: u32,
+    authorized_sheet: &DatasetSheetSchema,
+    limits: &AnalyticsLimits,
+) -> Result<ValidatedCompositePlan, AnalyticsError> {
+    validate_composite_plan_detailed(
+        proposed,
+        authorized_dataset_id,
+        authorized_revision,
+        authorized_sheet,
+        limits,
+    )
+    .map_err(|rej| AnalyticsError::InvalidPlan {
+        reason: rej
+            .reasons
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "no proposed sections passed safety validation".to_owned()),
     })
 }
 
