@@ -285,3 +285,71 @@ export const AnalyticsCompositeEventSchema = z.object({
   omitted: z.array(z.string()).default([]),
 });
 export type AnalyticsCompositeEvent = z.infer<typeof AnalyticsCompositeEventSchema>;
+
+export const PrecisionStatusSchema = z.enum(["exact", "approximate", "legacy_float"]);
+export type PrecisionStatus = z.infer<typeof PrecisionStatusSchema>;
+
+export const CellBindingKeySchema = z.object({
+  result_id: z.string(),
+  node_id: z.string(),
+  row_key: z.string(),
+  field_id: z.string(),
+});
+export type CellBindingKey = z.infer<typeof CellBindingKeySchema>;
+
+export const SourceLocatorSchema = z.object({
+  sheet_id: z.string(),
+  row_num: z.number().int().positive(),
+});
+export type SourceLocator = z.infer<typeof SourceLocatorSchema>;
+
+export const BoundCellSchema = z.object({
+  key: CellBindingKeySchema,
+  exact_value: z.string().nullable().optional(),
+  display: z.string(),
+  precision: PrecisionStatusSchema,
+  null_reason: z.string().nullable().optional(),
+  undefined_reason: z.string().nullable().optional(),
+  unavailable_reason: z.string().nullable().optional(),
+  sources: z.array(SourceLocatorSchema).default([]),
+});
+export type BoundCell = z.infer<typeof BoundCellSchema>;
+
+export const SelectionMetaSchema = z.object({
+  total_rows: z.number().int().nonnegative(),
+  displayed_rows: z.number().int().nonnegative(),
+  cutoff_tied: z.boolean(),
+  tie_detected: z.boolean(),
+  denominator_scope: z.string().nullable().optional(),
+});
+export type SelectionMeta = z.infer<typeof SelectionMetaSchema>;
+
+export const BoundNodeSectionSchema = z.object({
+  request_id: z.string(),
+  node_id: z.string(),
+  view: z.string(),
+  field_order: z.array(z.string()),
+  selection_meta: SelectionMetaSchema.nullable().optional(),
+  cells: z.array(BoundCellSchema),
+});
+export type BoundNodeSection = z.infer<typeof BoundNodeSectionSchema>;
+
+export const GraphEvidenceResultSchema = z.object({
+  result_id: z.string(),
+  graph_hash: z.string(),
+  engine_version: z.string(),
+  dataset_id: z.string(),
+  revision: z.number().int().positive(),
+  snapshot_digest: z.string(),
+  sections: z.array(BoundNodeSectionSchema),
+  bindings: z.record(z.string(), BoundCellSchema),
+  warnings: z.array(z.string()).default([]),
+});
+export type GraphEvidenceResult = z.infer<typeof GraphEvidenceResultSchema>;
+
+export const GraphExecutionResponseSchema = z.object({
+  kind: z.literal("calculation_graph_v1"),
+  evidence: GraphEvidenceResultSchema,
+  total_row_visits: z.number().int().nonnegative(),
+});
+export type GraphExecutionResponse = z.infer<typeof GraphExecutionResponseSchema>;
