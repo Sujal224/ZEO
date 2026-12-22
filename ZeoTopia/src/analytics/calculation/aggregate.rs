@@ -404,6 +404,7 @@ pub fn execute_group(
         },
         field_order,
         rows: out_rows,
+        selection_meta: None,
     })
 }
 

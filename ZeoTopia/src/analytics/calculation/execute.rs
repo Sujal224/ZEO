@@ -18,6 +18,9 @@ use uuid::Uuid;
 use crate::analytics::calculation::aggregate::{ScalarKey, execute_group};
 use crate::analytics::calculation::dates::parse_iso_date_days;
 use crate::analytics::calculation::expressions::{PredicateOutcome, eval_expr, eval_predicate};
+use crate::analytics::calculation::select::{
+    execute_compare, execute_extrema, execute_rank, execute_share, execute_top_n,
+};
 use crate::analytics::calculation::types::{
     DataShape, GRAPH_ENGINE_VERSION, GraphExecutionResult, GraphJoinType, GraphNodeOp, GraphRow,
     JoinStats, MissingLookupPolicy, NodeTable, SourceCoord, ValidatedGraph,
@@ -147,6 +150,7 @@ fn run_graph_blocking(
                     shape: DataShape::Rows,
                     field_order,
                     rows,
+                    selection_meta: None,
                 }
             }
             GraphNodeOp::Filter { predicate } => {
@@ -178,6 +182,7 @@ fn run_graph_blocking(
                     shape: inp.shape.clone(),
                     field_order: inp.field_order.clone(),
                     rows: kept,
+                    selection_meta: None,
                 }
             }
             GraphNodeOp::Join {
@@ -350,6 +355,7 @@ fn run_graph_blocking(
                     shape: DataShape::Rows,
                     field_order,
                     rows: joined_rows,
+                    selection_meta: None,
                 }
             }
             GraphNodeOp::Map { fields } | GraphNodeOp::Derive { fields } => {
@@ -387,6 +393,7 @@ fn run_graph_blocking(
                     shape: inp.shape.clone(),
                     field_order,
                     rows: out_rows,
+                    selection_meta: inp.selection_meta.clone(),
                 }
             }
             GraphNodeOp::Group { keys, measures } => {
@@ -411,6 +418,123 @@ fn run_graph_blocking(
                     graph.limits.max_total_row_visits,
                 )?;
                 table
+            }
+            GraphNodeOp::Share {
+                field_id,
+                out_field_id,
+                partition_keys,
+            } => {
+                let inp =
+                    tables
+                        .get(&node.inputs[0])
+                        .ok_or_else(|| AnalyticsError::ExecutionFailed {
+                            reason: format!("missing input table for share '{}'", node.id),
+                        })?;
+                let table = execute_share(
+                    &node.id,
+                    inp,
+                    field_id,
+                    out_field_id,
+                    partition_keys,
+                    &graph.limits,
+                    &cancel,
+                )?;
+                track_visits(
+                    &mut total_row_visits,
+                    table.rows.len(),
+                    graph.limits.max_total_row_visits,
+                )?;
+                table
+            }
+            GraphNodeOp::Rank {
+                by_field_id,
+                direction,
+                mode,
+                out_field_id,
+            } => {
+                let inp =
+                    tables
+                        .get(&node.inputs[0])
+                        .ok_or_else(|| AnalyticsError::ExecutionFailed {
+                            reason: format!("missing input table for rank '{}'", node.id),
+                        })?;
+                let table = execute_rank(
+                    &node.id,
+                    inp,
+                    by_field_id,
+                    *direction,
+                    *mode,
+                    out_field_id,
+                    &graph.limits,
+                    &cancel,
+                )?;
+                track_visits(
+                    &mut total_row_visits,
+                    table.rows.len(),
+                    graph.limits.max_total_row_visits,
+                )?;
+                table
+            }
+            GraphNodeOp::TopN {
+                by_field_id,
+                direction,
+                limit,
+            } => {
+                let inp =
+                    tables
+                        .get(&node.inputs[0])
+                        .ok_or_else(|| AnalyticsError::ExecutionFailed {
+                            reason: format!("missing input table for top_n '{}'", node.id),
+                        })?;
+                let table = execute_top_n(&node.id, inp, by_field_id, *direction, *limit);
+                track_visits(
+                    &mut total_row_visits,
+                    table.rows.len(),
+                    graph.limits.max_total_row_visits,
+                )?;
+                table
+            }
+            GraphNodeOp::ArgMax {
+                by_field_id,
+                key_fields,
+            } => {
+                let inp =
+                    tables
+                        .get(&node.inputs[0])
+                        .ok_or_else(|| AnalyticsError::ExecutionFailed {
+                            reason: format!("missing input table for argmax '{}'", node.id),
+                        })?;
+                execute_extrema(&node.id, inp, by_field_id, key_fields, true)
+            }
+            GraphNodeOp::ArgMin {
+                by_field_id,
+                key_fields,
+            } => {
+                let inp =
+                    tables
+                        .get(&node.inputs[0])
+                        .ok_or_else(|| AnalyticsError::ExecutionFailed {
+                            reason: format!("missing input table for argmin '{}'", node.id),
+                        })?;
+                execute_extrema(&node.id, inp, by_field_id, key_fields, false)
+            }
+            GraphNodeOp::Compare {
+                compare_op,
+                out_field_id,
+            } => {
+                let left =
+                    tables
+                        .get(&node.inputs[0])
+                        .ok_or_else(|| AnalyticsError::ExecutionFailed {
+                            reason: format!("missing left input for compare '{}'", node.id),
+                        })?;
+                let right =
+                    tables
+                        .get(&node.inputs[1])
+                        .ok_or_else(|| AnalyticsError::ExecutionFailed {
+                            reason: format!("missing right input for compare '{}'", node.id),
+                        })?;
+                execute_compare(&node.id, left, right, *compare_op, out_field_id)
             }
         };
 
