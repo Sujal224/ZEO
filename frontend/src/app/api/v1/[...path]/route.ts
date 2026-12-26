@@ -37,6 +37,13 @@ async function proxyRequest(
       { status: 400, headers: { "Cache-Control": "no-store" } }
     );
   }
+  const normalized = path.map((seg) => seg.toLowerCase());
+  if (normalized[0] === "session" && normalized[1] === "establish") {
+    return NextResponse.json(
+      { error: { code: "NOT_FOUND", retryable: false } },
+      { status: 404, headers: { "Cache-Control": "no-store" } }
+    );
+  }
   const safePath = path.map((seg) => encodeURIComponent(seg)).join("/");
   const search = req.nextUrl.search;
   const targetUrl = `${backendOrigin}/api/v1/${safePath}${search}`;
