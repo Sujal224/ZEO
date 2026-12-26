@@ -93,13 +93,19 @@ export async function POST(req: NextRequest) {
     .update(canonical)
     .digest("hex");
 
+  const cfIp = req.headers.get("cf-connecting-ip")?.trim();
+  const estHeaders: Record<string, string> = {
+    "Content-Type": "application/json",
+    "x-zeo-edge-signature": signature,
+  };
+  if (cfIp && cfIp.length <= 64) {
+    estHeaders["x-forwarded-for"] = cfIp;
+  }
+
   try {
     const est = await fetch(`${backendOrigin}/api/v1/session/establish`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-zeo-edge-signature": signature,
-      },
+      headers: estHeaders,
       body: JSON.stringify({
         subject,
         display_name: displayName,
@@ -111,11 +117,13 @@ export async function POST(req: NextRequest) {
     });
 
     if (!est.ok) {
-      const status = est.status === 403 ? 403 : 503;
+      const status = est.status === 403 ? 403 : est.status === 429 ? 429 : 503;
       const error =
         status === 403
           ? "This account is not authorized for this private workspace."
-          : "Could not start your session right now. Please try again.";
+          : status === 429
+            ? "Too many sign-in attempts. Please wait a minute and try again."
+            : "Could not start your session right now. Please try again.";
       return NextResponse.json(
         { error },
         { status, headers: { "Cache-Control": "no-store" } },
