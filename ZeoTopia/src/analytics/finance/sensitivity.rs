@@ -111,7 +111,7 @@ pub fn build_investment_sensitivity(
         &base.periodic_flows,
     )
     .ok();
-    let base_formatted = base_npv.map_or_else(|| "Undefined".to_owned(), &format_money_f64);
+    let base_formatted = base_npv.map_or_else(|| "Undefined".to_owned(), format_money_f64);
 
     let row_axis = SensitivityAxis {
         variable: SensitivityVariable::DiscountRate,
@@ -155,7 +155,7 @@ pub fn build_investment_sensitivity(
                 })
                 .collect();
             let val = investment_npv(rate, base.initial_investment_t0, &shocked_flows).ok();
-            let formatted = val.map_or_else(|| "Undefined".to_owned(), &format_money_f64);
+            let formatted = val.map_or_else(|| "Undefined".to_owned(), format_money_f64);
             cells.push(SensitivityCell {
                 row_index: r_idx,
                 col_index: c_idx,
