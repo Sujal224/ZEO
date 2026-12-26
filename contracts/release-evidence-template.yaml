@@ -5,7 +5,7 @@
 release_id: "TBD"
 commit_sha: "TBD"
 policy_version: "2026-12-23-phase-00"
-environment: "local-disposable | oci-staging | oci-private-prod"
+environment: "local-disposable | pc-tunnel-staging | pc-tunnel-private-prod | future-cloud-vps"
 recorded_at_utc: "TBD"
 fixture_set: "synthetic-only"
 owner: "TBD"

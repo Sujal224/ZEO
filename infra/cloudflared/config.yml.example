@@ -1,0 +1,17 @@
+# Copy to %USERPROFILE%\.cloudflared\config.yml and fill in your real values.
+# NEVER commit your real tunnel ID, credentials JSON path, or private domain.
+
+tunnel: <your-tunnel-id>
+credentials-file: <path-to-your-cloudflared-credentials-json>
+
+ingress:
+  # Only route to the local Next.js server (never expose 8080, 6333, or 6334).
+  - hostname: zeo.<your-domain>
+    service: http://127.0.0.1:3000
+    originRequest:
+      noTLSVerify: false
+      connectTimeout: 10s
+      # Keeps streaming AI chat replies open cleanly.
+      keepAliveTimeout: 90s
+  # Block every other hostname or stray request.
+  - service: http_status:404

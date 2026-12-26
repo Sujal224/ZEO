@@ -765,7 +765,7 @@ requirements_matrix:
     phase: "10"
   - id: R09
     priority: P0
-    requirement: "Restricted containers, OCI access and private service routing"
+    requirement: "Restricted containers, local PC firewall and Cloudflare Tunnel private routing"
     asvs: "V14.1.1"
     stride: "ElevationOfPrivilege, InformationDisclosure"
     gate: G09
@@ -798,7 +798,7 @@ requirements_matrix:
 
 unresolved_assumptions:
   - "Single-owner OIDC issuer, immutable subject, and MFA custody are undecided (Phase 01)."
-  - "OCI region, shape, private client route (VPN), and monthly spending cap are undecided (Phase 11)."
+  - "Permanent Cloudflare Named Tunnel domain, optional Cloudflare Access email gate, and off-PC encrypted backup folder are undecided (Phase 11). Oracle Cloud remains an optional future cloud option."
   - "Off-host encrypted backup destination, retention policy, and deletion ledger storage are undecided (Phase 04/05)."
   - "calculation_graph_v1 is exposed on POST /api/v1/analytics/query, while POST /api/v1/analytics/approvals currently accepts single-sheet AnalyticsPlan only and contracts/openapi.yaml does not yet document calculation_graph_v1."
   - "frontend/tests/ is gitignored locally; CI test sourcing must be decided before Phase 10."

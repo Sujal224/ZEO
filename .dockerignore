@@ -10,6 +10,8 @@
 **/.env
 **/.env.*
 !**/.env.example
+*.cloudflared*
+infra/cloudflared/config.yml
 
 # Local runtime state and databases
 data/
