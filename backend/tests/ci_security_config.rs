@@ -5,16 +5,17 @@ const DENY_TOML: &str = include_str!("../../deny.toml");
 
 #[test]
 fn ci_workflow_defaults_to_read_only_and_uses_locked_builds() {
-    assert!(CI_YAML.contains("permissions:\n  contents: read"));
-    assert!(CI_YAML.contains("cargo fmt --all -- --check"));
-    assert!(CI_YAML.contains("cargo clippy --workspace --all-targets --locked -- -D warnings"));
-    assert!(CI_YAML.contains("cargo test --workspace --locked"));
-    assert!(CI_YAML.contains("pnpm install --frozen-lockfile"));
-    assert!(CI_YAML.contains("docker compose -f infra/compose.yaml config -q"));
+    let ci_yaml = CI_YAML.replace("\r\n", "\n");
+    assert!(ci_yaml.contains("permissions:\n  contents: read"));
+    assert!(ci_yaml.contains("cargo fmt --all -- --check"));
+    assert!(ci_yaml.contains("cargo clippy --workspace --all-targets --locked -- -D warnings"));
+    assert!(ci_yaml.contains("cargo test --workspace --locked"));
+    assert!(ci_yaml.contains("pnpm install --frozen-lockfile"));
+    assert!(ci_yaml.contains("docker compose -f infra/compose.yaml config -q"));
 
     for forbidden in ["permissions: write-all", "pull_request_target", "secrets."] {
         assert!(
-            !CI_YAML.contains(forbidden),
+            !ci_yaml.contains(forbidden),
             "untrusted CI workflow must not contain '{forbidden}'"
         );
     }
