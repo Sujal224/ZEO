@@ -30,6 +30,10 @@ use zeo_security::OwnerId;
 const X_ACCEL_BUFFERING: HeaderName = HeaderName::from_static("x-accel-buffering");
 /// Bounded channel capacity for outbound SSE frames (prevents unbounded buffering).
 pub const SSE_CHANNEL_CAPACITY: usize = 32;
+/// Maximum simultaneous active chat/SSE runs allowed per owner.
+pub const MAX_ACTIVE_RUNS_PER_OWNER: usize = 2;
+/// Maximum simultaneous active chat/SSE runs allowed globally on a single host.
+pub const MAX_ACTIVE_RUNS_GLOBAL: usize = 4;
 
 type ActiveRunEntry = (Option<OwnerId>, CancellationToken);
 
@@ -63,6 +67,52 @@ impl ActiveRuns {
             guard.insert(run_id.to_owned(), (Some(owner_id), token.clone()));
         }
         token
+    }
+
+    /// Register an active run only when both per-owner and global concurrency caps allow it.
+    /// Returns `None` when capacity is exhausted (caller should emit `429 RATE_LIMITED`).
+    #[must_use]
+    pub fn try_register_owned(
+        &self,
+        run_id: &str,
+        owner_id: OwnerId,
+        parent_shutdown: &CancellationToken,
+        max_per_owner: usize,
+        max_global: usize,
+    ) -> Option<CancellationToken> {
+        let Ok(mut guard) = self.inner.lock() else {
+            return None;
+        };
+        if guard.len() >= max_global {
+            return None;
+        }
+        let owner_count = guard
+            .values()
+            .filter(|(run_owner, _)| *run_owner == Some(owner_id))
+            .count();
+        if owner_count >= max_per_owner {
+            return None;
+        }
+        let token = parent_shutdown.child_token();
+        guard.insert(run_id.to_owned(), (Some(owner_id), token.clone()));
+        Some(token)
+    }
+
+    /// Return the current number of active runs for `owner_id`.
+    #[must_use]
+    pub fn active_count_for_owner(&self, owner_id: OwnerId) -> usize {
+        self.inner.lock().map_or(0, |guard| {
+            guard
+                .values()
+                .filter(|(run_owner, _)| *run_owner == Some(owner_id))
+                .count()
+        })
+    }
+
+    /// Return the total number of active runs across all owners.
+    #[must_use]
+    pub fn active_count_total(&self) -> usize {
+        self.inner.lock().map_or(0, |guard| guard.len())
     }
 
     /// Cancel every in-flight run belonging to `owner_id` (returns number cancelled).

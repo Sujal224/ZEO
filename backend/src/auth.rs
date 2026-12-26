@@ -110,7 +110,7 @@ pub struct LoginRateLimiter {
 
 impl Default for LoginRateLimiter {
     fn default() -> Self {
-        Self::new(20, 60)
+        Self::new(5, 60)
     }
 }
 
