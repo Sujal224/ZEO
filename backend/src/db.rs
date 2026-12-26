@@ -25,6 +25,9 @@ pub enum DatabaseError {
 
     #[error("failed to apply SQLite migrations: {0}")]
     Migrate(#[from] sqlx::migrate::MigrateError),
+
+    #[error("SQLite integrity check failed: {reason}")]
+    IntegrityCheckFailed { reason: String },
 }
 
 /// Bounded SQLite WAL connection pool with foreign keys enabled on every connection.
@@ -105,6 +108,39 @@ impl Database {
                 }
             }
         }
+    }
+
+    /// Verify database consistency with `PRAGMA integrity_check` and `PRAGMA foreign_key_check`.
+    /// Intended for offline backup verification and restored databases before accepting traffic.
+    pub async fn verify_integrity(&self) -> Result<(), DatabaseError> {
+        let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|_| DatabaseError::IntegrityCheckFailed {
+                reason: "integrity_check query failed".to_owned(),
+            })?;
+        if integrity != "ok" {
+            return Err(DatabaseError::IntegrityCheckFailed {
+                reason: format!("integrity_check returned '{integrity}'"),
+            });
+        }
+
+        let fk_violations = sqlx::query("PRAGMA foreign_key_check")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|_| DatabaseError::IntegrityCheckFailed {
+                reason: "foreign_key_check query failed".to_owned(),
+            })?;
+        if !fk_violations.is_empty() {
+            return Err(DatabaseError::IntegrityCheckFailed {
+                reason: format!(
+                    "foreign_key_check reported {} violation(s)",
+                    fk_violations.len()
+                ),
+            });
+        }
+
+        Ok(())
     }
 
     /// Close the connection pool cleanly during graceful shutdown.
