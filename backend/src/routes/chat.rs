@@ -163,7 +163,10 @@ pub async fn post_chat(
             )
             .await;
 
-            let cancel_token = state.active_runs.register(&run_id, &state.shutdown);
+            let cancel_token =
+                state
+                    .active_runs
+                    .register_owned(&run_id, session.owner_id, &state.shutdown);
             let (tx, rx) = mpsc::channel(SSE_CHANNEL_CAPACITY);
 
             let pinned_sources = authorized_revisions
@@ -198,6 +201,8 @@ pub async fn post_chat(
             let task_run_id = run_id.clone();
             let task_conv_id = payload.conversation_id.trim().to_owned();
             let task_owner = session.owner_id;
+            let task_session_id = session.session_id.clone();
+            let task_idle_secs = state.config.session_idle_timeout_secs;
             let heartbeat_every = state.config.sse_heartbeat();
             let deadline = state.config.chat_deadline();
 
@@ -207,6 +212,8 @@ pub async fn post_chat(
                         state: task_state,
                         db: task_db,
                         owner_id: task_owner,
+                        session_id: task_session_id,
+                        idle_timeout_secs: task_idle_secs,
                         conversation_id: task_conv_id,
                         run_id: task_run_id,
                         run_id_typed,
@@ -232,6 +239,8 @@ struct SseRunContext {
     state: AppState,
     db: crate::db::Database,
     owner_id: zeo_security::OwnerId,
+    session_id: String,
+    idle_timeout_secs: u64,
     conversation_id: String,
     run_id: String,
     run_id_typed: RunId,
@@ -589,6 +598,44 @@ async fn drive_sse_run(ctx: SseRunContext, mut engine_request: EngineRequest) {
         let data = run_failed_payload(&ctx.run_id, &code, retryable);
         let _ = send_event(&ctx.tx, &mut seq, "run.failed", &data).await;
     } else {
+        // Re-verify the caller's session is still active before persisting a completed answer
+        // so revocation during streaming never commits late output (AstraCyber Phase 02).
+        let now_iso = crate::clock::utc_now_iso8601();
+        let idle_i64 = i64::try_from(ctx.idle_timeout_secs).unwrap_or(1_800);
+        let idle_cutoff_iso = crate::clock::utc_offset_iso8601(-idle_i64);
+        let still_active = auth_repo::is_session_active(
+            ctx.db.pool(),
+            &ctx.session_id,
+            ctx.owner_id,
+            &now_iso,
+            &idle_cutoff_iso,
+        )
+        .await
+        .unwrap_or(false);
+        if !still_active {
+            let _ = runs_repo::finish_run_atomic(
+                ctx.db.pool(),
+                FinishRunParams {
+                    owner_id: ctx.owner_id,
+                    run_id: &ctx.run_id,
+                    conversation_id: &ctx.conversation_id,
+                    target_state: "cancelled",
+                    outcome: None,
+                    failure_code: Some("SESSION_REVOKED"),
+                    assistant_content: None,
+                    message_status: "cancelled",
+                    input_tokens: None,
+                    output_tokens,
+                    cost_micro_usd: None,
+                    model_alias: &ctx.model_str,
+                },
+            )
+            .await;
+            let data = run_cancelled_payload(&ctx.run_id, "session_revoked");
+            let _ = send_event(&ctx.tx, &mut seq, "run.cancelled", &data).await;
+            return;
+        }
+
         let outcome = terminal_outcome.unwrap_or(OutcomeKind::Answer);
         let outcome_str = enum_snake_case(&outcome);
         let finish = runs_repo::finish_run_atomic(

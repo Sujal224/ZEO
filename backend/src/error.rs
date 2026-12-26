@@ -26,6 +26,7 @@ pub enum ErrorCode {
     PayloadTooLarge,
     InvalidProviderOutput,
     DeadlineExceeded,
+    RateLimited,
     DependencyUnavailable,
     InternalError,
 }
@@ -83,6 +84,9 @@ pub enum AppError {
     #[error("request deadline exceeded")]
     DeadlineExceeded { request_id: RequestId },
 
+    #[error("too many requests")]
+    RateLimited { request_id: RequestId },
+
     #[error("required dependency unavailable")]
     DependencyUnavailable { request_id: RequestId },
 
@@ -111,6 +115,7 @@ impl AppError {
             Self::UnsupportedFormat { .. } => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::InvalidProviderOutput { .. } => StatusCode::BAD_GATEWAY,
             Self::DeadlineExceeded { .. } => StatusCode::GATEWAY_TIMEOUT,
+            Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::DependencyUnavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal { .. } => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -132,6 +137,7 @@ impl AppError {
             Self::PayloadTooLarge { .. } => ErrorCode::PayloadTooLarge,
             Self::InvalidProviderOutput { .. } => ErrorCode::InvalidProviderOutput,
             Self::DeadlineExceeded { .. } => ErrorCode::DeadlineExceeded,
+            Self::RateLimited { .. } => ErrorCode::RateLimited,
             Self::DependencyUnavailable { .. } => ErrorCode::DependencyUnavailable,
             Self::Internal { .. } => ErrorCode::InternalError,
         }
@@ -144,6 +150,7 @@ impl AppError {
             self,
             Self::SourceNotReady { .. }
                 | Self::DeadlineExceeded { .. }
+                | Self::RateLimited { .. }
                 | Self::DependencyUnavailable { .. }
         )
     }
@@ -164,6 +171,7 @@ impl AppError {
             | Self::PayloadTooLarge { request_id }
             | Self::InvalidProviderOutput { request_id }
             | Self::DeadlineExceeded { request_id }
+            | Self::RateLimited { request_id }
             | Self::DependencyUnavailable { request_id }
             | Self::Internal { request_id, .. } => request_id,
         }

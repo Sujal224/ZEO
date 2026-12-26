@@ -52,6 +52,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/session", get(session::get_session))
         .route("/session/establish", post(session::establish_session))
         .route("/session/logout", post(session::logout))
+        .route("/session/logout-all", post(session::logout_all))
         .route("/models", get(models::list_models))
         .route("/documents", get(documents::list_documents))
         .route("/documents/{id}", delete(documents::delete_document))

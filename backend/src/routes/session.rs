@@ -10,10 +10,11 @@ use zeo_engine::EngineHealth;
 use zeo_security::RequestId;
 
 use crate::auth::{
-    authenticate_session, build_clear_session_cookie, build_session_cookie, issue_session,
-    verify_csrf_and_origin, verify_edge_assertion,
+    authenticate_session_with_idle, build_clear_session_cookie, build_session_cookie,
+    issue_session, verify_csrf_and_origin, verify_edge_assertion,
 };
 use crate::blob_store::BlobStatus;
+use crate::clock::{current_unix_secs, utc_now_iso8601, utc_offset_iso8601};
 use crate::error::AppError;
 use crate::knowledge::KnowledgeStatus;
 use crate::repositories::auth_repo;
@@ -38,12 +39,14 @@ pub struct SessionResponse {
     pub features: SessionFeatures,
 }
 
-/// Input payload sent by the OIDC-terminating reverse proxy to `POST /api/v1/session/establish`.
+/// Input payload sent by the auth bridge / reverse proxy to `POST /api/v1/session/establish`.
 #[derive(Debug, Deserialize)]
 pub struct EstablishSessionRequest {
     pub subject: String,
     pub display_name: String,
     pub timestamp: u64,
+    #[serde(default)]
+    pub assertion_id: Option<String>,
 }
 
 /// Response returned by `POST /api/v1/session/establish`.
@@ -61,7 +64,13 @@ pub async fn get_session(
     Extension(request_id): Extension<RequestId>,
     headers: HeaderMap,
 ) -> Result<Json<SessionResponse>, AppError> {
-    let session = authenticate_session(state.db.as_ref(), &headers, &request_id).await?;
+    let session = authenticate_session_with_idle(
+        state.db.as_ref(),
+        &headers,
+        state.config.session_idle_timeout_secs,
+        &request_id,
+    )
+    .await?;
     let knowledge_ready = matches!(state.knowledge_status().await, KnowledgeStatus::Ready);
     let blobs_ready = matches!(state.blob_status().await, BlobStatus::Ready);
     let engine_ready = matches!(state.engine.health(), EngineHealth::Ready);
@@ -101,14 +110,57 @@ pub async fn establish_session(
         return Err(AppError::InvalidRequest { request_id });
     }
 
+    let client_key = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("edge");
+    if !state.login_limiter.check(client_key, current_unix_secs()) {
+        return Err(AppError::RateLimited { request_id });
+    }
+
     verify_edge_assertion(
         &state.config,
         &headers,
         &payload.subject,
         &payload.display_name,
         payload.timestamp,
+        payload.assertion_id.as_deref(),
         &request_id,
     )?;
+
+    if let Some(assertion_id) = payload.assertion_id.as_deref() {
+        let now_iso = utc_now_iso8601();
+        let expires_at = utc_offset_iso8601(180);
+        let fresh = auth_repo::consume_edge_assertion(
+            db.pool(),
+            assertion_id,
+            &payload.subject,
+            &expires_at,
+            &now_iso,
+        )
+        .await
+        .map_err(|err| AppError::Internal {
+            request_id: request_id.clone(),
+            reason: err.to_string(),
+        })?;
+        if !fresh {
+            let _ = auth_repo::write_audit_event(
+                db.pool(),
+                None,
+                Some(request_id.as_str()),
+                "session.replay_rejected",
+                Some("assertion"),
+                Some(assertion_id),
+                "denied",
+                "{}",
+            )
+            .await;
+            return Err(AppError::AuthRequired { request_id });
+        }
+    }
 
     let owner_id = auth_repo::upsert_owner(db.pool(), &payload.subject, &payload.display_name)
         .await
@@ -159,13 +211,67 @@ pub async fn establish_session(
     Ok(response)
 }
 
+/// `POST /api/v1/session/logout-all` — revokes every active session for the authenticated owner
+/// across all tabs and devices, and clears the current cookie.
+pub async fn logout_all(
+    State(state): State<AppState>,
+    Extension(request_id): Extension<RequestId>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let session = authenticate_session_with_idle(
+        state.db.as_ref(),
+        &headers,
+        state.config.session_idle_timeout_secs,
+        &request_id,
+    )
+    .await?;
+    verify_csrf_and_origin(&state.config, &session, &headers, &request_id)?;
+
+    let Some(db) = state.db.as_ref() else {
+        return Err(AppError::DependencyUnavailable { request_id });
+    };
+
+    let revoked_count = auth_repo::revoke_all_sessions_for_owner(db.pool(), session.owner_id)
+        .await
+        .map_err(|err| AppError::Internal {
+            request_id: request_id.clone(),
+            reason: err.to_string(),
+        })?;
+    let cancelled_runs = state.active_runs.cancel_owner(session.owner_id);
+
+    let _ = auth_repo::write_audit_event(
+        db.pool(),
+        Some(session.owner_id),
+        Some(request_id.as_str()),
+        "session.logout_all",
+        Some("owner"),
+        Some(&session.owner_id.to_string()),
+        "success",
+        &format!(r#"{{"revoked":{revoked_count},"cancelled_runs":{cancelled_runs}}}"#),
+    )
+    .await;
+
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    let clear = build_clear_session_cookie(state.config.session_cookie_secure);
+    if let Ok(value) = HeaderValue::from_str(&clear) {
+        response.headers_mut().insert(SET_COOKIE, value);
+    }
+    Ok(response)
+}
+
 /// `POST /api/v1/session/logout` — revokes the active session in SQLite and clears the session cookie.
 pub async fn logout(
     State(state): State<AppState>,
     Extension(request_id): Extension<RequestId>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    let session = authenticate_session(state.db.as_ref(), &headers, &request_id).await?;
+    let session = authenticate_session_with_idle(
+        state.db.as_ref(),
+        &headers,
+        state.config.session_idle_timeout_secs,
+        &request_id,
+    )
+    .await?;
     verify_csrf_and_origin(&state.config, &session, &headers, &request_id)?;
 
     let Some(db) = state.db.as_ref() else {

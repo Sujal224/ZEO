@@ -25,15 +25,18 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use zeo_engine::types::EVENT_SCHEMA_VERSION;
 use zeo_engine::{EngineEventPayload, EngineMode, RunId};
+use zeo_security::OwnerId;
 
 const X_ACCEL_BUFFERING: HeaderName = HeaderName::from_static("x-accel-buffering");
 /// Bounded channel capacity for outbound SSE frames (prevents unbounded buffering).
 pub const SSE_CHANNEL_CAPACITY: usize = 32;
 
+type ActiveRunEntry = (Option<OwnerId>, CancellationToken);
+
 /// Thread-safe registry tracking cancellation tokens for in-flight runs.
 #[derive(Debug, Clone, Default)]
 pub struct ActiveRuns {
-    inner: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    inner: Arc<Mutex<HashMap<String, ActiveRunEntry>>>,
 }
 
 impl ActiveRuns {
@@ -42,16 +45,46 @@ impl ActiveRuns {
     pub fn register(&self, run_id: &str, parent_shutdown: &CancellationToken) -> CancellationToken {
         let token = parent_shutdown.child_token();
         if let Ok(mut guard) = self.inner.lock() {
-            guard.insert(run_id.to_owned(), token.clone());
+            guard.insert(run_id.to_owned(), (None, token.clone()));
         }
         token
+    }
+
+    /// Register an active run bound to `owner_id` so logout/revocation cancels it immediately.
+    #[must_use]
+    pub fn register_owned(
+        &self,
+        run_id: &str,
+        owner_id: OwnerId,
+        parent_shutdown: &CancellationToken,
+    ) -> CancellationToken {
+        let token = parent_shutdown.child_token();
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.insert(run_id.to_owned(), (Some(owner_id), token.clone()));
+        }
+        token
+    }
+
+    /// Cancel every in-flight run belonging to `owner_id` (returns number cancelled).
+    #[must_use]
+    pub fn cancel_owner(&self, owner_id: OwnerId) -> usize {
+        let mut count = 0;
+        if let Ok(guard) = self.inner.lock() {
+            for (run_owner, token) in guard.values() {
+                if *run_owner == Some(owner_id) {
+                    token.cancel();
+                    count += 1;
+                }
+            }
+        }
+        count
     }
 
     /// Trigger cancellation for an in-flight run (returns `true` if one was active).
     #[must_use]
     pub fn cancel(&self, run_id: &str) -> bool {
         if let Ok(guard) = self.inner.lock()
-            && let Some(token) = guard.get(run_id)
+            && let Some((_, token)) = guard.get(run_id)
         {
             token.cancel();
             return true;
