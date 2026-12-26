@@ -37,11 +37,13 @@ export async function GET(req: NextRequest) {
     }
 
     const secret = process.env.ZEO_EDGE_ASSERTION_SECRET?.trim();
+    const allowlistConfigured = Boolean(process.env.ZEO_ALLOWED_OWNER_SUBJECT?.trim());
     const host = req.headers.get("host") ?? "";
     if (
       upstream.status === 401 &&
       process.env.NODE_ENV !== "production" &&
       secret &&
+      !allowlistConfigured &&
       isLoopbackHost(host)
     ) {
       const subject = "local|developer";
