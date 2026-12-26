@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useState } from "react";
+import { sanitizeSvg } from "@/lib/security/sanitize-svg";
 
 interface MermaidDiagramProps {
   definition: string;
@@ -36,7 +37,7 @@ export function MermaidDiagram({ definition, caption }: MermaidDiagramProps) {
         });
         const { svg } = await mermaid.render(`zeo-m-${rawId}`, definition);
         if (active) {
-          setSvgMarkup(svg);
+          setSvgMarkup(sanitizeSvg(svg));
           setError(null);
         }
       })

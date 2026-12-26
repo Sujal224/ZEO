@@ -86,7 +86,8 @@ export async function POST(req: NextRequest) {
       ? decoded.name.trim().slice(0, 128)
       : "Workspace Owner";
   const timestamp = Math.floor(Date.now() / 1000);
-  const canonical = `${subject}:${displayName}:${timestamp}`;
+  const assertionId = crypto.randomUUID();
+  const canonical = `v2:${subject}:${displayName}:${timestamp}:${assertionId}`;
   const signature = crypto
     .createHmac("sha256", secret)
     .update(canonical)
@@ -103,6 +104,7 @@ export async function POST(req: NextRequest) {
         subject,
         display_name: displayName,
         timestamp,
+        assertion_id: assertionId,
       }),
       cache: "no-store",
       signal: AbortSignal.timeout(5_000),

@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Check,
@@ -13,6 +15,8 @@ import {
   X,
 } from "lucide-react";
 import { useWorkspaceStore } from "@/stores/workspace-store";
+import { useSessionQuery } from "@/hooks/use-zeo-api";
+import { signOutFirebaseClient } from "@/lib/firebase/client";
 import { DirectionalMark } from "@/components/brand/directional-mark";
 import { KINETIC_EASE, KINETIC_SPRING } from "@/lib/motion";
 import type { ModelAlias, ZeoMode } from "@/lib/schemas";
@@ -115,8 +119,12 @@ function KineticSwitch({
 
 export function SettingsDialog() {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const sessionQuery = useSessionQuery();
   const [activeTab, setActiveTab] = useState<SettingsTab>("general");
   const [resetNotice, setResetNotice] = useState(false);
+  const [signingOutAll, setSigningOutAll] = useState(false);
 
   const open = useWorkspaceStore((s) => s.settingsOpen);
   const setOpen = useWorkspaceStore((s) => s.setSettingsOpen);
@@ -167,6 +175,29 @@ export function SettingsDialog() {
     resetLocalDraft();
     setResetNotice(true);
     window.setTimeout(() => setResetNotice(false), 2000);
+  };
+
+  const handleSignOutAll = async () => {
+    if (signingOutAll) return;
+    setSigningOutAll(true);
+    try {
+      const csrfToken = sessionQuery.data?.csrf_token;
+      if (csrfToken) {
+        await fetch("/api/v1/session/logout-all", {
+          method: "POST",
+          headers: { "X-CSRF-Token": csrfToken },
+          cache: "no-store",
+        });
+      }
+    } catch {
+      // Proceed to clear local client auth even if backend is offline.
+    }
+    await signOutFirebaseClient();
+    queryClient.clear();
+    resetLocalDraft();
+    setOpen(false);
+    setSigningOutAll(false);
+    router.push("/welcome");
   };
 
   return (
@@ -502,6 +533,27 @@ export function SettingsDialog() {
                         </div>
                       ))}
                     </section>
+
+                    {sessionQuery.isLive && (
+                      <section className="flex items-center justify-between gap-4 border-t border-[var(--alloy)]/70 pt-5">
+                        <div>
+                          <p className="text-[14px] font-medium text-[var(--graphite)]">
+                            Sign out all devices
+                          </p>
+                          <p className="text-[12px] text-[var(--slate)]">
+                            Cancels every active session across all browsers and devices immediately.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleSignOutAll}
+                          disabled={signingOutAll}
+                          className="h-[34px] shrink-0 rounded-[8px] bg-[var(--graphite)] px-3.5 text-[13px] font-medium text-[var(--porcelain)] transition-opacity hover:opacity-85 disabled:opacity-50"
+                        >
+                          {signingOutAll ? "Signing out…" : "Sign out all"}
+                        </button>
+                      </section>
+                    )}
 
                     <section className="flex items-center justify-between gap-4 border-t border-[var(--alloy)]/70 pt-5">
                       <div>
