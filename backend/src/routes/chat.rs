@@ -163,10 +163,58 @@ pub async fn post_chat(
             )
             .await;
 
-            let cancel_token =
-                state
-                    .active_runs
-                    .register_owned(&run_id, session.owner_id, &state.shutdown);
+            if !state.chat_limiter.check(
+                &session.owner_id.to_string(),
+                crate::clock::current_unix_secs(),
+            ) {
+                let _ = runs_repo::finish_run_atomic(
+                    db.pool(),
+                    FinishRunParams {
+                        owner_id: session.owner_id,
+                        run_id: &run_id,
+                        conversation_id: payload.conversation_id.trim(),
+                        target_state: "failed",
+                        outcome: None,
+                        failure_code: Some("RATE_LIMITED"),
+                        assistant_content: None,
+                        message_status: "interrupted",
+                        input_tokens: None,
+                        output_tokens: None,
+                        cost_micro_usd: None,
+                        model_alias: &model_str,
+                    },
+                )
+                .await;
+                return Err(AppError::RateLimited { request_id });
+            }
+
+            let Some(cancel_token) = state.active_runs.try_register_owned(
+                &run_id,
+                session.owner_id,
+                &state.shutdown,
+                crate::streaming::MAX_ACTIVE_RUNS_PER_OWNER,
+                crate::streaming::MAX_ACTIVE_RUNS_GLOBAL,
+            ) else {
+                let _ = runs_repo::finish_run_atomic(
+                    db.pool(),
+                    FinishRunParams {
+                        owner_id: session.owner_id,
+                        run_id: &run_id,
+                        conversation_id: payload.conversation_id.trim(),
+                        target_state: "failed",
+                        outcome: None,
+                        failure_code: Some("RATE_LIMITED"),
+                        assistant_content: None,
+                        message_status: "interrupted",
+                        input_tokens: None,
+                        output_tokens: None,
+                        cost_micro_usd: None,
+                        model_alias: &model_str,
+                    },
+                )
+                .await;
+                return Err(AppError::RateLimited { request_id });
+            };
             let (tx, rx) = mpsc::channel(SSE_CHANNEL_CAPACITY);
 
             let pinned_sources = authorized_revisions
