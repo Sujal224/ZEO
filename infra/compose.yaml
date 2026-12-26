@@ -58,7 +58,8 @@ services:
     mem_limit: 512m
     cpus: 1.0
     env_file:
-      - ../frontend/.env.local
+      - path: ../frontend/.env.local
+        required: false
     environment:
       ZEO_BACKEND_URL: http://backend:8080
     tmpfs:
@@ -91,7 +92,8 @@ services:
     mem_limit: 1024m
     cpus: 2.0
     env_file:
-      - ../.env
+      - path: ../.env
+        required: false
     environment:
       ZEO_BIND_HOST: "0.0.0.0"
       ZEO_BIND_PORT: "8080"
