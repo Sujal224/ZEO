@@ -565,6 +565,38 @@ impl AppConfig {
             });
         }
 
+        if self.env == AppEnv::Production {
+            if !self.session_cookie_secure {
+                return Err(ConfigError::InvalidValue {
+                    key: "ZEO_SESSION_COOKIE_SECURE",
+                    reason: "ZEO_SESSION_COOKIE_SECURE must be true when ZEO_ENV=production"
+                        .to_owned(),
+                });
+            }
+            if let Some(secret) = &self.edge_assertion_secret
+                && secret.expose_str().len() < 32
+            {
+                return Err(ConfigError::InvalidValue {
+                    key: "ZEO_EDGE_ASSERTION_SECRET",
+                    reason: "ZEO_EDGE_ASSERTION_SECRET must be at least 32 bytes in production"
+                        .to_owned(),
+                });
+            }
+            for (key, maybe_url) in [
+                ("CHAT_BASE_URL", self.chat_base_url.as_deref()),
+                ("EMBED_BASE_URL", self.embed_base_url.as_deref()),
+            ] {
+                if let Some(url) = maybe_url
+                    && !url.starts_with("https://")
+                {
+                    return Err(ConfigError::InvalidValue {
+                        key,
+                        reason: format!("{key} must use https:// when ZEO_ENV=production"),
+                    });
+                }
+            }
+        }
+
         if let Some(url) = &self.qdrant_url {
             validate_http_url("QDRANT_URL", url)?;
         }
