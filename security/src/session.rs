@@ -26,6 +26,15 @@ pub const CSRF_DERIVATION_CONTEXT: &[u8] = b"zeo-csrf-v1";
 /// Maximum clock skew tolerated for reverse-proxy edge assertion timestamps (in seconds).
 pub const EDGE_TIMESTAMP_MAX_SKEW_SECS: u64 = 60;
 
+/// Default maximum absolute session lifetime (12 hours).
+pub const DEFAULT_SESSION_ABSOLUTE_TTL_SECS: u64 = 43_200;
+
+/// Default maximum idle time before a session is revoked server-side (30 minutes).
+pub const DEFAULT_SESSION_IDLE_TIMEOUT_SECS: u64 = 1_800;
+
+/// Maximum accepted length for a one-use edge assertion ID.
+pub const MAX_ASSERTION_ID_LEN: usize = 128;
+
 /// Verification failure raised when validating an inbound reverse-proxy edge assertion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum EdgeAssertionError {
@@ -37,6 +46,9 @@ pub enum EdgeAssertionError {
 
     #[error("edge assertion signature is missing or invalid")]
     InvalidSignature,
+
+    #[error("edge assertion ID is invalid")]
+    InvalidAssertionId,
 
     #[error("invalid edge assertion HMAC key")]
     InvalidSecretKey,
@@ -144,6 +156,78 @@ pub fn verify_edge_assertion_payload(
 
     let expected_hex = sign_edge_assertion(secret, subject, display_name, timestamp_unix)
         .map_err(|_| EdgeAssertionError::InvalidSecretKey)?;
+
+    if !constant_time_eq(&expected_hex, &sig.to_ascii_lowercase()) {
+        return Err(EdgeAssertionError::InvalidSignature);
+    }
+
+    Ok(())
+}
+
+/// Validate a bounded, printable one-use edge assertion ID.
+#[must_use]
+pub fn is_valid_assertion_id(assertion_id: &str) -> bool {
+    let trimmed = assertion_id.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= MAX_ASSERTION_ID_LEN
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// Compute the versioned v2 HMAC-SHA256 hex signature over
+/// `v2:subject:display_name:timestamp_unix:assertion_id`.
+pub fn sign_edge_assertion_v2(
+    secret: &str,
+    subject: &str,
+    display_name: &str,
+    timestamp_unix: u64,
+    assertion_id: &str,
+) -> Result<String, CryptoError> {
+    let canonical = format!(
+        "v2:{}:{}:{}:{}",
+        subject.trim(),
+        display_name.trim(),
+        timestamp_unix,
+        assertion_id.trim()
+    );
+    hmac_sha256_hex(secret.as_bytes(), canonical.as_bytes())
+}
+
+/// Verify a versioned v2 edge assertion with a one-use `assertion_id`, clock skew check,
+/// optional subject allowlist, and constant-time HMAC-SHA256 verification.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_edge_assertion_payload_v2(
+    secret: &str,
+    allowed_subject: Option<&str>,
+    signature_hex: Option<&str>,
+    subject: &str,
+    display_name: &str,
+    timestamp_unix: u64,
+    assertion_id: &str,
+    now_unix: u64,
+) -> Result<(), EdgeAssertionError> {
+    if !is_valid_assertion_id(assertion_id) {
+        return Err(EdgeAssertionError::InvalidAssertionId);
+    }
+
+    if now_unix.abs_diff(timestamp_unix) > EDGE_TIMESTAMP_MAX_SKEW_SECS {
+        return Err(EdgeAssertionError::TimestampSkewExceeded);
+    }
+
+    if let Some(allowlisted) = allowed_subject
+        && !constant_time_eq(subject.trim(), allowlisted.trim())
+    {
+        return Err(EdgeAssertionError::SubjectNotAllowlisted);
+    }
+
+    let Some(sig) = signature_hex.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err(EdgeAssertionError::InvalidSignature);
+    };
+
+    let expected_hex =
+        sign_edge_assertion_v2(secret, subject, display_name, timestamp_unix, assertion_id)
+            .map_err(|_| EdgeAssertionError::InvalidSecretKey)?;
 
     if !constant_time_eq(&expected_hex, &sig.to_ascii_lowercase()) {
         return Err(EdgeAssertionError::InvalidSignature);

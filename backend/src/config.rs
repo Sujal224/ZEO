@@ -19,7 +19,8 @@ const DEFAULT_DATABASE_BUSY_TIMEOUT_MS: u64 = 5_000;
 const DEFAULT_QDRANT_COLLECTION: &str = "zeo_text_768_v1";
 const DEFAULT_QDRANT_VECTOR_SIZE: usize = 768;
 const DEFAULT_QDRANT_TIMEOUT_SECS: u64 = 10;
-const DEFAULT_SESSION_TTL_SECS: u64 = 86_400; // 24h
+const DEFAULT_SESSION_TTL_SECS: u64 = 43_200; // 12h absolute max
+const DEFAULT_SESSION_IDLE_TIMEOUT_SECS: u64 = 1_800; // 30m idle timeout
 const DEFAULT_SSE_HEARTBEAT_SECS: u64 = 15;
 const DEFAULT_CHAT_DEADLINE_SECS: u64 = 120;
 const DEFAULT_MAX_UPLOAD_BYTES: u64 = 25 * 1024 * 1024; // 25 MiB
@@ -125,6 +126,8 @@ pub struct AppConfig {
     pub qdrant_timeout_secs: u64,
     #[validate(range(min = 300, max = 604_800))]
     pub session_ttl_secs: u64,
+    #[validate(range(min = 60, max = 86_400))]
+    pub session_idle_timeout_secs: u64,
     pub session_cookie_secure: bool,
     pub edge_assertion_secret: Option<Redacted<String>>,
     pub allowed_owner_subject: Option<String>,
@@ -202,6 +205,7 @@ impl fmt::Debug for AppConfig {
             .field("qdrant_vector_size", &self.qdrant_vector_size)
             .field("qdrant_timeout_secs", &self.qdrant_timeout_secs)
             .field("session_ttl_secs", &self.session_ttl_secs)
+            .field("session_idle_timeout_secs", &self.session_idle_timeout_secs)
             .field("session_cookie_secure", &self.session_cookie_secure)
             .field("edge_assertion_secret", &self.edge_assertion_secret)
             .field("allowed_owner_subject", &self.allowed_owner_subject)
@@ -340,6 +344,11 @@ impl AppConfig {
             parse_num(&lookup, "QDRANT_TIMEOUT_SECS", DEFAULT_QDRANT_TIMEOUT_SECS)?;
         let session_ttl_secs =
             parse_num(&lookup, "ZEO_SESSION_TTL_SECS", DEFAULT_SESSION_TTL_SECS)?;
+        let session_idle_timeout_secs = parse_num(
+            &lookup,
+            "ZEO_SESSION_IDLE_TIMEOUT_SECS",
+            DEFAULT_SESSION_IDLE_TIMEOUT_SECS,
+        )?;
         let default_cookie_secure = env == AppEnv::Production
             || public_origin
                 .as_deref()
@@ -447,6 +456,7 @@ impl AppConfig {
             qdrant_vector_size,
             qdrant_timeout_secs,
             session_ttl_secs,
+            session_idle_timeout_secs,
             session_cookie_secure,
             edge_assertion_secret,
             allowed_owner_subject,

@@ -81,11 +81,12 @@ pub async fn create_session(
     Ok(session_id)
 }
 
-/// Look up an active, non-revoked, non-expired session by SHA-256 token hash.
+/// Look up an active, non-revoked, non-expired, non-idle session by SHA-256 token hash.
 pub async fn find_active_session_by_token_hash(
     pool: &SqlitePool,
     token_hash: &str,
     now_iso: &str,
+    idle_cutoff_iso: &str,
 ) -> Result<Option<SessionRecord>, RepoError> {
     let row = sqlx::query(
         "SELECT s.id, s.owner_id, o.external_subject, o.display_name, s.csrf_token_hash, s.expires_at
@@ -94,10 +95,12 @@ pub async fn find_active_session_by_token_hash(
          WHERE s.token_hash = ?
            AND s.revoked_at IS NULL
            AND s.expires_at > ?
+           AND s.last_seen_at > ?
          LIMIT 1",
     )
     .bind(token_hash)
     .bind(now_iso)
+    .bind(idle_cutoff_iso)
     .fetch_optional(pool)
     .await?;
 
@@ -133,6 +136,76 @@ pub async fn touch_session(
         .execute(pool)
         .await?;
     Ok(())
+}
+
+/// Check whether a specific session is still active (not revoked, not expired, not idle).
+pub async fn is_session_active(
+    pool: &SqlitePool,
+    session_id: &str,
+    owner_id: OwnerId,
+    now_iso: &str,
+    idle_cutoff_iso: &str,
+) -> Result<bool, RepoError> {
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM sessions
+            WHERE id = ? AND owner_id = ?
+              AND revoked_at IS NULL
+              AND expires_at > ?
+              AND last_seen_at > ?
+        )",
+    )
+    .bind(session_id)
+    .bind(owner_id.to_string())
+    .bind(now_iso)
+    .bind(idle_cutoff_iso)
+    .fetch_one(pool)
+    .await?;
+    Ok(active)
+}
+
+/// Revoke every active session belonging to `owner_id` (used for logout-all / recovery).
+pub async fn revoke_all_sessions_for_owner(
+    pool: &SqlitePool,
+    owner_id: OwnerId,
+) -> Result<u64, RepoError> {
+    let now = utc_now_iso8601();
+    let result = sqlx::query(
+        "UPDATE sessions SET revoked_at = COALESCE(revoked_at, ?) WHERE owner_id = ? AND revoked_at IS NULL",
+    )
+    .bind(&now)
+    .bind(owner_id.to_string())
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
+}
+
+/// Atomically consume a one-use edge assertion ID (`true` if newly consumed, `false` if replayed).
+pub async fn consume_edge_assertion(
+    pool: &SqlitePool,
+    assertion_id: &str,
+    subject: &str,
+    expires_at: &str,
+    now_iso: &str,
+) -> Result<bool, RepoError> {
+    // Bounded cleanup of already-expired assertion IDs keeps the table small.
+    let _ = sqlx::query("DELETE FROM used_edge_assertions WHERE expires_at <= ?")
+        .bind(now_iso)
+        .execute(pool)
+        .await;
+
+    let res = sqlx::query(
+        "INSERT OR IGNORE INTO used_edge_assertions (assertion_id, subject, expires_at, created_at)
+         VALUES (?, ?, ?, ?)",
+    )
+    .bind(assertion_id.trim())
+    .bind(subject.trim())
+    .bind(expires_at)
+    .bind(now_iso)
+    .execute(pool)
+    .await?;
+
+    Ok(res.rows_affected() == 1)
 }
 
 /// Revoke a session idempotently within owner scope.

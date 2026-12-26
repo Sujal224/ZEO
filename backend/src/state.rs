@@ -6,6 +6,7 @@ use tokio_util::sync::CancellationToken;
 use zeo_engine::analytics::planner::{SchemaOnlyPlannerPort, UnconfiguredSchemaPlanner};
 use zeo_engine::{Embedder, EnginePort, UnconfiguredEmbedder};
 
+use crate::auth::LoginRateLimiter;
 use crate::blob_store::{BlobStatus, BlobStore, UnconfiguredBlobStore};
 use crate::config::AppConfig;
 use crate::db::Database;
@@ -35,6 +36,7 @@ pub struct AppState {
     pub db: Option<Database>,
     pub database: DatabaseStatus,
     pub active_runs: ActiveRuns,
+    pub login_limiter: LoginRateLimiter,
     pub shutdown: CancellationToken,
     pub service_name: &'static str,
     pub version: &'static str,
@@ -61,6 +63,7 @@ impl AppState {
             db: None,
             database,
             active_runs: ActiveRuns::default(),
+            login_limiter: LoginRateLimiter::default(),
             shutdown,
             service_name: env!("CARGO_PKG_NAME"),
             version: env!("CARGO_PKG_VERSION"),

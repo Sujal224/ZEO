@@ -1,4 +1,5 @@
 use zeo_security::headers::validate_idempotency_key;
+use zeo_security::session::{sign_edge_assertion_v2, verify_edge_assertion_payload_v2};
 use zeo_security::{
     EdgeAssertionError, ModelDataClass, OwnerId, Principal, Redacted, RequestId, ToolPermission,
     ToolPolicy, build_clear_session_cookie, build_session_cookie, constant_time_eq,
@@ -224,6 +225,68 @@ fn edge_assertion_hmac_enforces_skew_subject_allowlist_and_signature() {
             1_700_000_010,
         ),
         Err(EdgeAssertionError::InvalidSignature)
+    );
+    // Versioned v2 one-use assertion ID signing & validation
+    let Ok(sig_v2) = sign_edge_assertion_v2(
+        secret,
+        "firebase|owner-1",
+        "Owner",
+        1_700_000_000,
+        "asrt-001",
+    ) else {
+        panic!("v2 edge signing should succeed");
+    };
+    assert_eq!(
+        verify_edge_assertion_payload_v2(
+            secret,
+            Some("firebase|owner-1"),
+            Some(&sig_v2),
+            "firebase|owner-1",
+            "Owner",
+            1_700_000_000,
+            "asrt-001",
+            1_700_000_030,
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        verify_edge_assertion_payload_v2(
+            secret,
+            Some("firebase|owner-1"),
+            Some(&sig_v2),
+            "firebase|owner-1",
+            "Owner",
+            1_700_000_000,
+            "asrt-002",
+            1_700_000_030,
+        ),
+        Err(EdgeAssertionError::InvalidSignature)
+    );
+    assert_eq!(
+        verify_edge_assertion_payload_v2(
+            secret,
+            Some("firebase|owner-1"),
+            Some(&sig_v2),
+            "firebase|owner-1",
+            "Owner",
+            1_700_000_000,
+            " ",
+            1_700_000_030,
+        ),
+        Err(EdgeAssertionError::InvalidAssertionId)
+    );
+    assert_eq!(
+        verify_edge_assertion_payload_v2(
+            secret,
+            Some("firebase|owner-1"),
+            Some(&sig_v2),
+            "firebase|owner-1",
+            "Owner",
+            1_700_000_000,
+            "asrt-001",
+            1_700_000_120,
+        ),
+        Err(EdgeAssertionError::TimestampSkewExceeded)
     );
 }
 

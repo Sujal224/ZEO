@@ -442,8 +442,8 @@ fn phase_00_matrix_matches_router_and_openapi_inventory() -> TestResult {
 
     assert_eq!(
         matrix_routes.len(),
-        30,
-        "expected 30 backend HTTP operations in security-matrix.yaml"
+        31,
+        "expected 31 backend HTTP operations in security-matrix.yaml"
     );
     assert_eq!(
         matrix_routes, app_routes,

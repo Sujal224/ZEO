@@ -1,6 +1,9 @@
 //! HTTP/SQLx authentication adapter delegating all cryptographic, cookie, CSRF,
 //! origin, edge-assertion, and idempotency invariants to `zeo-security` (`Agent.md` §6 & §13).
 
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+
 use http::HeaderMap;
 use http::header::{COOKIE, ORIGIN};
 pub use zeo_security::crypto::{constant_time_eq, sha256_hex};
@@ -9,8 +12,9 @@ pub use zeo_security::headers::{
 };
 pub use zeo_security::origin::verify_request_origin;
 pub use zeo_security::session::{
-    EdgeAssertionError, SESSION_COOKIE_NAME, build_clear_session_cookie, build_session_cookie,
-    parse_session_cookie_value, verify_csrf_token_hash, verify_edge_assertion_payload,
+    DEFAULT_SESSION_IDLE_TIMEOUT_SECS, EdgeAssertionError, SESSION_COOKIE_NAME,
+    build_clear_session_cookie, build_session_cookie, parse_session_cookie_value,
+    verify_csrf_token_hash, verify_edge_assertion_payload, verify_edge_assertion_payload_v2,
 };
 use zeo_security::{OwnerId, Principal, RequestId};
 
@@ -96,10 +100,68 @@ pub fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
     None
 }
 
-/// Authenticate the incoming request cookie against active SQLite sessions.
+/// Bounded in-memory sliding-window limiter for sign-in establishment requests.
+#[derive(Debug, Clone)]
+pub struct LoginRateLimiter {
+    max_attempts: usize,
+    window_secs: u64,
+    buckets: Arc<Mutex<HashMap<String, VecDeque<u64>>>>,
+}
+
+impl Default for LoginRateLimiter {
+    fn default() -> Self {
+        Self::new(20, 60)
+    }
+}
+
+impl LoginRateLimiter {
+    #[must_use]
+    pub fn new(max_attempts: usize, window_secs: u64) -> Self {
+        Self {
+            max_attempts,
+            window_secs,
+            buckets: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Return `true` if the request is allowed, `false` if rate limit is exceeded.
+    #[must_use]
+    pub fn check(&self, key: &str, now_unix: u64) -> bool {
+        let cutoff = now_unix.saturating_sub(self.window_secs);
+        let Ok(mut map) = self.buckets.lock() else {
+            return true;
+        };
+        if map.len() > 256 {
+            map.retain(|_, q| q.back().is_some_and(|&ts| ts > cutoff));
+        }
+        let queue = map.entry(key.to_owned()).or_default();
+        while queue.front().is_some_and(|&ts| ts <= cutoff) {
+            queue.pop_front();
+        }
+        if queue.len() >= self.max_attempts {
+            return false;
+        }
+        queue.push_back(now_unix);
+        true
+    }
+}
+
+/// Authenticate the incoming request cookie against active SQLite sessions,
+/// enforcing the default 30-minute idle timeout.
 pub async fn authenticate_session(
     db: Option<&Database>,
     headers: &HeaderMap,
+    request_id: &RequestId,
+) -> Result<AuthSession, AppError> {
+    authenticate_session_with_idle(db, headers, DEFAULT_SESSION_IDLE_TIMEOUT_SECS, request_id).await
+}
+
+/// Authenticate the incoming request cookie against active SQLite sessions
+/// with an explicit server-enforced idle timeout in seconds.
+pub async fn authenticate_session_with_idle(
+    db: Option<&Database>,
+    headers: &HeaderMap,
+    idle_timeout_secs: u64,
     request_id: &RequestId,
 ) -> Result<AuthSession, AppError> {
     let Some(db) = db else {
@@ -116,13 +178,16 @@ pub async fn authenticate_session(
 
     let token_hash = sha256_hex(raw_token.as_bytes());
     let now = utc_now_iso8601();
+    let idle_i64 = i64::try_from(idle_timeout_secs).unwrap_or(1_800);
+    let idle_cutoff = utc_offset_iso8601(-idle_i64);
 
-    let record = auth_repo::find_active_session_by_token_hash(db.pool(), &token_hash, &now)
-        .await
-        .map_err(|err| AppError::Internal {
-            request_id: request_id.clone(),
-            reason: err.to_string(),
-        })?;
+    let record =
+        auth_repo::find_active_session_by_token_hash(db.pool(), &token_hash, &now, &idle_cutoff)
+            .await
+            .map_err(|err| AppError::Internal {
+                request_id: request_id.clone(),
+                reason: err.to_string(),
+            })?;
 
     let Some(record) = record else {
         return Err(AppError::AuthRequired {
@@ -187,13 +252,17 @@ pub fn verify_csrf_and_origin(
     Ok(())
 }
 
-/// Verify an HMAC-SHA256 signed edge assertion from the OIDC-terminating reverse proxy.
+/// Verify an HMAC-SHA256 signed edge assertion from the reverse proxy / auth bridge.
+/// Uses versioned v2 canonical payload when `assertion_id` is supplied, and falls back
+/// to v1 for backward compatibility with older callers.
+#[allow(clippy::too_many_arguments)]
 pub fn verify_edge_assertion(
     config: &AppConfig,
     headers: &HeaderMap,
     subject: &str,
     display_name: &str,
     timestamp_unix: u64,
+    assertion_id: Option<&str>,
     request_id: &RequestId,
 ) -> Result<(), AppError> {
     let Some(secret) = &config.edge_assertion_secret else {
@@ -206,22 +275,37 @@ pub fn verify_edge_assertion(
         .get(EDGE_SIGNATURE_HEADER)
         .and_then(|v| v.to_str().ok());
 
-    verify_edge_assertion_payload(
-        secret.expose_str(),
-        config.allowed_owner_subject.as_deref(),
-        signature_hex,
-        subject,
-        display_name,
-        timestamp_unix,
-        current_unix_secs(),
-    )
-    .map_err(|err| match err {
+    let result = if let Some(id) = assertion_id {
+        verify_edge_assertion_payload_v2(
+            secret.expose_str(),
+            config.allowed_owner_subject.as_deref(),
+            signature_hex,
+            subject,
+            display_name,
+            timestamp_unix,
+            id,
+            current_unix_secs(),
+        )
+    } else {
+        verify_edge_assertion_payload(
+            secret.expose_str(),
+            config.allowed_owner_subject.as_deref(),
+            signature_hex,
+            subject,
+            display_name,
+            timestamp_unix,
+            current_unix_secs(),
+        )
+    };
+
+    result.map_err(|err| match err {
         EdgeAssertionError::InvalidSecretKey => AppError::Internal {
             request_id: request_id.clone(),
             reason: err.to_string(),
         },
         EdgeAssertionError::TimestampSkewExceeded
         | EdgeAssertionError::SubjectNotAllowlisted
+        | EdgeAssertionError::InvalidAssertionId
         | EdgeAssertionError::InvalidSignature => AppError::AuthRequired {
             request_id: request_id.clone(),
         },
