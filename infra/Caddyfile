@@ -1,0 +1,27 @@
+# ZEO hardened single-origin HTTPS reverse proxy.
+# Replace {$PUBLIC_DOMAIN} with your real domain via environment variable.
+# Only port 80/443 on this proxy should be exposed publicly in production.
+
+{$PUBLIC_DOMAIN:localhost} {
+	encode gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		# Enable HSTS only after confirming TLS and recovery on your live domain:
+		# Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	# Keep streaming SSE responses unbuffered for real-time AI replies.
+	reverse_proxy /api/v1/chat frontend:3000 {
+		flush_interval -1
+	}
+
+	reverse_proxy frontend:3000 {
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-For {remote_host}
+	}
+}
