@@ -317,17 +317,20 @@ async fn compound_filters_relative_periods_ranking_having_followups_and_schema_o
         let cookie = cookie.to_owned();
         let csrf = csrf.to_owned();
         async move {
-            app.oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/v1/analytics/plan")
-                    .header("cookie", cookie)
-                    .header(CSRF_HEADER_NAME, csrf)
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))?,
-            )
-            .await
-            .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/analytics/plan")
+                        .header("cookie", cookie)
+                        .header(CSRF_HEADER_NAME, csrf)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))?,
+                )
+                .await;
+            Ok::<_, Box<dyn std::error::Error>>(match resp {
+                Ok(r) => r,
+            })
         }
     };
     let exec_plan = |plan: &Value| {
@@ -336,17 +339,20 @@ async fn compound_filters_relative_periods_ranking_having_followups_and_schema_o
         let csrf = sess_a.csrf_token.clone();
         let body = plan.to_string();
         async move {
-            app.oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/v1/analytics/query")
-                    .header("cookie", cookie)
-                    .header(CSRF_HEADER_NAME, csrf)
-                    .header("content-type", "application/json")
-                    .body(Body::from(body))?,
-            )
-            .await
-            .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/analytics/query")
+                        .header("cookie", cookie)
+                        .header(CSRF_HEADER_NAME, csrf)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))?,
+                )
+                .await;
+            Ok::<_, Box<dyn std::error::Error>>(match resp {
+                Ok(r) => r,
+            })
         }
     };
 
