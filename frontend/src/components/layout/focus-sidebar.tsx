@@ -1,11 +1,15 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
+import { LogOut } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { ZeoWordmark } from "@/components/brand/zeo-wordmark";
 import { useConversationsQuery, useSessionQuery } from "@/hooks/use-zeo-api";
+import { signOutFirebaseClient } from "@/lib/firebase/client";
 import { KINETIC_EASE, KINETIC_SPRING } from "@/lib/motion";
 import { cn } from "@/lib/cn";
 
@@ -15,6 +19,8 @@ import { cn } from "@/lib/cn";
 export function FocusSidebar() {
   const pathname = usePathname();
   const router = useRouter();
+  const queryClient = useQueryClient();
+  const [signingOut, setSigningOut] = useState(false);
 
   const collapsed = useWorkspaceStore((s) => s.sidebarCollapsed);
   const toggleSidebar = useWorkspaceStore((s) => s.toggleSidebar);
@@ -47,6 +53,34 @@ export function FocusSidebar() {
     setMobileOpen(false);
     router.push("/");
   };
+
+  const handleSignOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      const csrfToken = sessionQuery.data?.csrf_token;
+      if (csrfToken) {
+        await fetch("/api/v1/session/logout", {
+          method: "POST",
+          headers: { "X-CSRF-Token": csrfToken },
+          cache: "no-store",
+        });
+      }
+    } catch {
+      // Proceed to clear local client auth even if backend is offline.
+    }
+    await signOutFirebaseClient();
+    queryClient.clear();
+    setDraft("");
+    clearAttachments();
+    setComposerState("idle");
+    setMobileOpen(false);
+    setSigningOut(false);
+    router.push("/welcome");
+  };
+
+  const profileName = sessionQuery.data?.display_name?.trim() || "Workspace";
+  const profileInitial = profileName.charAt(0).toUpperCase() || "Z";
 
   const sidebarContent = (isMobile = false) => (
     <aside
@@ -141,19 +175,50 @@ export function FocusSidebar() {
         </ul>
       </div>
 
-      {/* Bottom Settings anchored with hairline rule — exact Figma y=812 */}
-      <div className="shrink-0 pb-[34px]">
-        <div className="mx-[24px] mb-[29px] h-px bg-[var(--alloy)]" />
+      {/* Bottom Settings + Profile / Sign out anchored with hairline rule */}
+      <div className="shrink-0 pb-[26px]">
+        <div className="mx-[24px] mb-[18px] h-px bg-[var(--alloy)]" />
         <button
           type="button"
           onClick={() => {
             setMobileOpen(false);
             setSettingsOpen(true);
           }}
-          className="block w-full pl-[28px] text-left font-sans text-[16px] font-normal leading-normal text-[var(--graphite)] transition-opacity hover:opacity-70"
+          className="block w-full pl-[28px] pb-[14px] text-left font-sans text-[15px] font-normal leading-normal text-[var(--graphite)] transition-opacity hover:opacity-70"
         >
           Settings
         </button>
+
+        {sessionQuery.isLive && (
+          <div className="mx-[16px] flex items-center justify-between gap-2 rounded-[10px] px-[10px] py-[8px]">
+            <div className="flex min-w-0 items-center gap-[10px]">
+              <span
+                aria-hidden="true"
+                className="grid size-[30px] shrink-0 place-items-center rounded-full bg-[var(--graphite)] font-sans text-[12px] font-medium text-[var(--porcelain)]"
+              >
+                {profileInitial}
+              </span>
+              <div className="min-w-0">
+                <p className="truncate font-sans text-[13.5px] font-medium leading-tight text-[var(--graphite)]">
+                  {profileName}
+                </p>
+                <p className="truncate font-mono text-[10.5px] leading-tight text-[var(--slate)]">
+                  Private session
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              disabled={signingOut}
+              aria-label="Sign out"
+              title="Sign out"
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-[var(--slate)] transition-colors hover:bg-[var(--titanium)] hover:text-[var(--graphite)] disabled:opacity-50"
+            >
+              <LogOut className="size-[15px]" strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </div>
+        )}
       </div>
     </aside>
   );

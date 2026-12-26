@@ -5,6 +5,11 @@ import { useRouter } from "next/navigation";
 import { motion, useReducedMotion } from "motion/react";
 import { ArrowRight } from "lucide-react";
 import { KINETIC_EASE } from "@/lib/motion";
+import {
+  isFirebaseConfigured,
+  signInWithGoogleForIdToken,
+  signOutFirebaseClient,
+} from "@/lib/firebase/client";
 
 type Finish = "light" | "dark";
 
@@ -57,6 +62,7 @@ export function WelcomeScreen() {
     getServerFinish,
   );
   const [opening, setOpening] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const toggleFinish = () => {
     const next: Finish = finish === "light" ? "dark" : "light";
@@ -68,10 +74,80 @@ export function WelcomeScreen() {
     window.dispatchEvent(new Event(FINISH_EVENT));
   };
 
-  const handleSignIn = useCallback(() => {
+  const handleSignIn = useCallback(async () => {
     if (opening) return;
+    setErrorMessage(null);
+
+    if (!isFirebaseConfigured()) {
+      setErrorMessage(
+        "Firebase isn't connected yet. Add your keys to frontend/.env.local to sign in.",
+      );
+      return;
+    }
+
     setOpening(true);
-    router.push("/");
+    try {
+      const idToken = await signInWithGoogleForIdToken();
+      const resp = await fetch("/api/auth/firebase", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idToken }),
+        cache: "no-store",
+      });
+
+      if (!resp.ok) {
+        await signOutFirebaseClient();
+        const data = (await resp.json().catch(() => ({}))) as { error?: string };
+        setErrorMessage(
+          data.error ?? "Couldn't complete sign-in. Please try again.",
+        );
+        setOpening(false);
+        return;
+      }
+
+      router.push("/");
+    } catch (err) {
+      const code =
+        typeof err === "object" && err !== null && "code" in err
+          ? String((err as { code: unknown }).code)
+          : "";
+      if (
+        code === "auth/popup-closed-by-user" ||
+        code === "auth/cancelled-popup-request"
+      ) {
+        setErrorMessage(null);
+      } else if (code === "auth/network-request-failed") {
+        setErrorMessage(
+          "Couldn't reach Google Sign-In. Check your internet connection and try again.",
+        );
+      } else if (code === "auth/unauthorized-domain") {
+        setErrorMessage(
+          "This address isn't allowed in Firebase yet. Add localhost / 127.0.0.1 under Authentication → Settings → Authorized domains.",
+        );
+      } else if (code === "auth/operation-not-allowed") {
+        setErrorMessage(
+          "Google Sign-In isn't turned on in Firebase yet. Enable it under Authentication → Sign-in method.",
+        );
+      } else if (code === "auth/popup-blocked") {
+        setErrorMessage(
+          "Your browser blocked the sign-in window. Allow pop-ups for this page and try again.",
+        );
+      } else if (
+        code === "auth/invalid-api-key" ||
+        code === "auth/configuration-not-found"
+      ) {
+        setErrorMessage(
+          "Check your Firebase settings in frontend/.env.local and make sure Authentication is turned on.",
+        );
+      } else {
+        setErrorMessage(
+          code
+            ? `Couldn't sign in (${code.replace("auth/", "")}). Please try again.`
+            : "Couldn't sign in right now. Please try again.",
+        );
+      }
+      setOpening(false);
+    }
   }, [opening, router]);
 
   useEffect(() => {
@@ -228,7 +304,7 @@ export function WelcomeScreen() {
             initial={prefersReduced ? false : { opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.55, delay: 0.18, ease: KINETIC_EASE }}
-            className="mt-10"
+            className="mt-10 flex flex-col items-center"
           >
             <button
               type="button"
@@ -241,13 +317,24 @@ export function WelcomeScreen() {
                   : "bg-[#1c2224] text-[#f6f6f2] hover:bg-[#111516]",
               ].join(" ")}
             >
-              <span>{opening ? "Opening…" : "Sign in"}</span>
+              <span>{opening ? "Signing in…" : "Sign in"}</span>
               <ArrowRight
                 className="size-4 opacity-80 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:translate-x-0.5 group-hover:opacity-100"
                 strokeWidth={1.75}
                 aria-hidden="true"
               />
             </button>
+            {errorMessage ? (
+              <p
+                role="alert"
+                className={[
+                  "mt-4 max-w-[440px] text-[13px] leading-snug",
+                  isDark ? "text-[#ff8a6b]" : "text-[#c63b19]",
+                ].join(" ")}
+              >
+                {errorMessage}
+              </p>
+            ) : null}
           </motion.div>
         </section>
       </main>
