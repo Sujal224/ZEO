@@ -179,6 +179,24 @@ routes:
     status: covered
     reviewer: "owner-identity-admin"
 
+  - method: POST
+    path: /api/v1/session/logout-all
+    principal: owner
+    object: session
+    fields: "revokes_all_owner_sessions"
+    mutation: true
+    csrf: true
+    origin_check: true
+    idempotency: none
+    body_limit: control_plane_1mib
+    quota_budget: none
+    audit_event: "session.logout_all"
+    stride: "Spoofing, Repudiation"
+    asvs: "V3.3.1, V4.2.2"
+    priority: P0
+    status: covered
+    reviewer: "owner-identity-admin"
+
   - method: GET
     path: /api/v1/models
     principal: owner

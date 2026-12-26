@@ -105,6 +105,19 @@ paths:
         "403":
           $ref: "#/components/responses/CsrfFailed"
 
+  /api/v1/session/logout-all:
+    post:
+      summary: Revoke all active sessions for the owner across all tabs and devices
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "204":
+          description: All owner sessions revoked
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/CsrfFailed"
+
   /api/v1/models:
     get:
       summary: List provider-neutral model slots and honest engine health (no secrets)
