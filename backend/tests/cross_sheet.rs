@@ -402,17 +402,20 @@ async fn cross_sheet_compare_union_relationships_and_safe_joins()
         let csrf = csrf.to_owned();
         let payload = serde_json::to_string(plan).unwrap_or_default();
         async move {
-            app.oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/v1/analytics/query")
-                    .header("cookie", cookie)
-                    .header(CSRF_HEADER_NAME, csrf)
-                    .header("content-type", "application/json")
-                    .body(Body::from(payload))?,
-            )
-            .await
-            .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/analytics/query")
+                        .header("cookie", cookie)
+                        .header(CSRF_HEADER_NAME, csrf)
+                        .header("content-type", "application/json")
+                        .body(Body::from(payload))?,
+                )
+                .await;
+            Ok::<_, Box<dyn std::error::Error>>(match resp {
+                Ok(r) => r,
+            })
         }
     };
 
