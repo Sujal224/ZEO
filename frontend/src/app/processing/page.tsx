@@ -14,7 +14,7 @@ export default function ProcessingDemoPage() {
   const router = useRouter();
 
   return (
-    <div className="flex min-h-dvh w-full flex-col justify-between bg-[var(--titanium)] px-6 py-[41px] lg:px-[50px]">
+    <div className="paper-tex [--paper-tex-opacity:0.49] flex min-h-dvh w-full flex-col justify-between bg-[var(--paper-surface)] px-6 py-[41px] lg:px-[50px]">
       <header className="flex items-center justify-between">
         <Link
           href="/editorial"

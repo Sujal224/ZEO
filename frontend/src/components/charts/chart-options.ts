@@ -2,8 +2,8 @@ import type { EChartsOption } from "echarts";
 import type { ChartKind, ChartSpec, TableCell, TablePayload } from "@/lib/analytics/contracts";
 import { formatMinorUnits, formatQuarterLabel } from "@/lib/analytics/format";
 
-/** KINETIC declarative chart series palette — calm neutrals accented by Vermilion. */
-const KINETIC_PALETTE = ["#FF572E", "#1C2224", "#565D5C", "#8E9491", "#C8CAC7"];
+/** Paper declarative chart series palette — warm neutrals accented by Terracotta. */
+const PAPER_PALETTE = ["#29251F", "#C24E32", "#71685D", "#A49684", "#D8CBB9"];
 
 export interface TrustedChartBuildResult {
   valid: boolean;
@@ -81,18 +81,18 @@ export function buildTrustedChartOption(
   const sharedTooltip = {
     renderMode: "richText" as const,
     trigger: effectiveKind === "pie" ? ("item" as const) : ("axis" as const),
-    backgroundColor: "#1C2224",
+    backgroundColor: "#29251F",
     borderWidth: 0,
     textStyle: {
-      color: "#F6F6F2",
-      fontFamily: "Geist Mono, monospace",
+      color: "#FAF5EC",
+      fontFamily: "DM Sans, ui-sans-serif, system-ui, sans-serif",
       fontSize: 12,
     },
   };
 
   const sharedAxisLabel = {
-    color: "#565D5C",
-    fontFamily: "Geist Mono, monospace",
+    color: "#71685D",
+    fontFamily: "DM Sans, ui-sans-serif, system-ui, sans-serif",
     fontSize: 12,
   };
 
@@ -129,7 +129,7 @@ export function buildTrustedChartOption(
       option: {
         animationDuration: 280,
         backgroundColor: "transparent",
-        color: KINETIC_PALETTE,
+        color: PAPER_PALETTE,
         tooltip: {
           ...sharedTooltip,
           valueFormatter: (val: unknown, idx: number) =>
@@ -141,7 +141,11 @@ export function buildTrustedChartOption(
             type: "pie",
             radius: ["44%", "72%"],
             data: pieData.map((d) => ({ name: d.name, value: d.value })),
-            label: { color: "#1C2224", fontFamily: "Geist Mono, monospace", fontSize: 11 },
+            label: {
+              color: "#29251F",
+              fontFamily: "DM Sans, ui-sans-serif, system-ui, sans-serif",
+              fontSize: 11,
+            },
           },
         ],
       },
@@ -191,13 +195,13 @@ export function buildTrustedChartOption(
         xAxis: {
           type: "category",
           data: categories,
-          axisLine: { lineStyle: { color: "#C8CAC7" } },
+          axisLine: { lineStyle: { color: "#D8CBB9" } },
           axisTick: { show: false },
           axisLabel: sharedAxisLabel,
         },
         yAxis: {
           type: "value",
-          splitLine: { lineStyle: { color: "#E9E9E6" } },
+          splitLine: { lineStyle: { color: "#E4D9C8" } },
           axisLabel: { ...sharedAxisLabel, formatter: yAxisFormatter },
         },
         series: [
@@ -215,7 +219,7 @@ export function buildTrustedChartOption(
             type: "bar",
             stack: "waterfall",
             barMaxWidth: 48,
-            itemStyle: { color: "#1C2224", borderRadius: [4, 4, 0, 0] },
+            itemStyle: { color: "#29251F", borderRadius: [5, 5, 0, 0] },
             tooltip: {
               valueFormatter: (_val: unknown, idx: number) => formatRawCell(rows[idx]?.[primaryField]),
             },
@@ -226,7 +230,7 @@ export function buildTrustedChartOption(
             type: "bar",
             stack: "waterfall",
             barMaxWidth: 48,
-            itemStyle: { color: "#FF572E", borderRadius: [4, 4, 0, 0] },
+            itemStyle: { color: "#C24E32", borderRadius: [5, 5, 0, 0] },
             tooltip: {
               valueFormatter: (_val: unknown, idx: number) => formatRawCell(rows[idx]?.[primaryField]),
             },
@@ -248,8 +252,8 @@ export function buildTrustedChartOption(
         smooth: false,
         connectNulls: false,
         itemStyle: {
-          color: KINETIC_PALETTE[sIdx % KINETIC_PALETTE.length],
-          borderRadius: isLine ? undefined : [5, 5, 0, 0],
+          color: PAPER_PALETTE[sIdx % PAPER_PALETTE.length],
+          borderRadius: isLine ? undefined : [6, 6, 0, 0],
         },
         tooltip: {
           valueFormatter: (_val: unknown, idx: number) => formatRawCell(rows[idx]?.[field]),
@@ -272,13 +276,13 @@ export function buildTrustedChartOption(
         xAxis: {
           type: "category",
           data: categories,
-          axisLine: { lineStyle: { color: "#C8CAC7" } },
+          axisLine: { lineStyle: { color: "#D8CBB9" } },
           axisTick: { show: false },
           axisLabel: sharedAxisLabel,
         },
         yAxis: {
           type: "value",
-          splitLine: { lineStyle: { color: "#E9E9E6" } },
+          splitLine: { lineStyle: { color: "#E4D9C8" } },
           axisLabel: { ...sharedAxisLabel, formatter: yAxisFormatter },
         },
         series,
@@ -298,7 +302,35 @@ export function buildTrustedChartOption(
   const isArea = effectiveKind === "area";
 
   const series = spec.y.map((field, sIdx) => {
-    const color = KINETIC_PALETTE[sIdx % KINETIC_PALETTE.length];
+    const color =
+      spec.y.length === 1 && echartsSeriesType !== "bar"
+        ? "#C24E32"
+        : PAPER_PALETTE[sIdx % PAPER_PALETTE.length];
+    const plotted = rows.map((row) =>
+      toNumericPlotValue(row?.[field], currency, minorDigits, spec.missing)
+    );
+    const highlightPeakBar = echartsSeriesType === "bar" && spec.y.length === 1 && !isStacked;
+    const maxVal = highlightPeakBar
+      ? plotted.reduce<number | null>(
+          (best, val) => (val !== null && val > 0 && (best === null || val > best) ? val : best),
+          null
+        )
+      : null;
+    const seriesData =
+      highlightPeakBar && maxVal !== null
+        ? plotted.map((val) =>
+            val === null
+              ? null
+              : {
+                  value: val,
+                  itemStyle: {
+                    color: val === maxVal ? "#C24E32" : "#29251F",
+                    borderRadius: [6, 6, 0, 0],
+                  },
+                }
+          )
+        : plotted;
+
     return {
       name: labelFor(field),
       type: echartsSeriesType,
@@ -313,9 +345,7 @@ export function buildTrustedChartOption(
         color,
         borderRadius: echartsSeriesType === "bar" && !isStacked ? [6, 6, 0, 0] : undefined,
       },
-      data: rows.map((row) =>
-        toNumericPlotValue(row?.[field], currency, minorDigits, spec.missing)
-      ),
+      data: seriesData,
     };
   });
 
@@ -336,13 +366,13 @@ export function buildTrustedChartOption(
       xAxis: {
         type: "category",
         data: categories,
-        axisLine: { lineStyle: { color: "#C8CAC7" } },
+        axisLine: { lineStyle: { color: "#D8CBB9" } },
         axisTick: { show: false },
         axisLabel: sharedAxisLabel,
       },
       yAxis: {
         type: "value",
-        splitLine: { lineStyle: { color: "#E9E9E6" } },
+        splitLine: { lineStyle: { color: "#E4D9C8" } },
         axisLabel: { ...sharedAxisLabel, formatter: yAxisFormatter },
       },
       series,

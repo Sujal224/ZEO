@@ -103,7 +103,7 @@ export function WorkbookControls({
     <section
       aria-label={`Workbook controls for ${documentName}`}
       data-testid="workbook-controls"
-      className="mx-auto mb-2.5 w-full max-w-[740px] rounded-[14px] border border-[var(--alloy)]/70 bg-[var(--porcelain)] px-3.5 py-2.5 text-[var(--graphite)] shadow-[0_1px_2px_rgba(28,34,36,0.025)]"
+      className="paper-card mx-auto mb-2.5 w-full max-w-[750px] rounded-[16px] px-3.5 py-2.5 text-[var(--paper-ink)]"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">

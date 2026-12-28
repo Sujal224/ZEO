@@ -15,7 +15,7 @@ import { useWorkspaceStore } from "@/stores/workspace-store";
 
 /**
  * Exact match to Figma frame `C / Index` (node 2:204, 1440 × 900).
- * Features the 92px Graphite utility rail (#1C2224), ruled conversation table, and bottom composer.
+ * Features the 92px Espresso utility rail (#29251F), ruled conversation table, and bottom composer.
  */
 export default function IndexViewPage() {
   const router = useRouter();
@@ -47,7 +47,7 @@ export default function IndexViewPage() {
         className="hidden w-[92px] shrink-0 flex-col items-center bg-[var(--graphite)] py-[33px] text-[var(--porcelain)] sm:flex"
       >
         <Link href="/" aria-label="ZEO Home">
-          <DirectionalMark height={35} tone="vermilion" />
+          <DirectionalMark height={35} tone="paper" />
         </Link>
 
         <Link
@@ -105,7 +105,7 @@ export default function IndexViewPage() {
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.4, ease: KINETIC_EASE }}
-            className="font-sans text-[clamp(2.25rem,4.5vw,58px)] font-medium leading-[normal] tracking-[-0.04em] text-[var(--graphite)]"
+            className="font-display text-[clamp(2.25rem,4.5vw,58px)] font-medium leading-tight tracking-[-0.015em] text-[var(--paper-ink)]"
           >
             Pick up where you left off.
           </motion.h1>

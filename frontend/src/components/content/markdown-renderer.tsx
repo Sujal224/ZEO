@@ -55,7 +55,7 @@ function ShikiCodeBlock({ language, code }: CodeBlockProps) {
   }, [code, language]);
 
   return (
-    <div className="my-4 overflow-hidden rounded-[12px] bg-[var(--graphite)] text-[var(--porcelain)]">
+    <div className="my-4 overflow-hidden rounded-[14px] bg-[#231f1a] text-[var(--paper-raised)]">
       <div className="flex items-center justify-between border-b border-white/10 px-4 py-2">
         <span className="font-mono text-[11px] uppercase tracking-[0.04em] text-white/60">
           {language || "code"}
@@ -122,7 +122,7 @@ export function MarkdownRenderer({
         return (
           <span
             key={idx}
-            className="mx-0.5 inline-flex items-center rounded-md bg-[var(--porcelain)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--slate)] ring-1 ring-[var(--alloy)]/55"
+            className="mx-0.5 inline-flex items-center rounded-full border border-[var(--paper-line)] bg-[var(--paper-raised)] px-2 py-0.5 font-sans text-[11px] text-[var(--paper-muted)]"
             title="Citation unavailable"
           >
             {part}
@@ -134,7 +134,7 @@ export function MarkdownRenderer({
           key={idx}
           type="button"
           onClick={() => onSelectCitation?.(citation)}
-          className="mx-0.5 inline-flex items-center rounded-md bg-[var(--porcelain)] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--graphite)] ring-1 ring-[var(--alloy)]/60 transition-colors hover:bg-[var(--graphite)] hover:text-[var(--porcelain)] hover:ring-[var(--graphite)]"
+          className="mx-0.5 inline-flex items-center rounded-full border border-[var(--paper-line)] bg-[var(--paper-raised)] px-2 py-0.5 font-sans text-[11px] font-semibold text-[var(--paper-accent)] transition-colors hover:border-[var(--paper-ink)] hover:bg-[var(--paper-ink)] hover:text-[var(--paper-raised)]"
           title={`${citation.label}${citation.page ? ` · Page ${citation.page}` : ""}`}
         >
           {ref}

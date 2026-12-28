@@ -48,7 +48,7 @@ export function KineticChart({ spec, table }: KineticChartProps) {
 
   if (!built.valid) {
     return (
-      <div className="mt-4 rounded-[12px] border border-[var(--alloy)] bg-[var(--porcelain)] p-4 text-[14px] text-[var(--slate)]">
+      <div className="paper-card mt-5 p-4 text-[14px] text-[var(--paper-muted)]">
         This chart uses an unavailable column.
       </div>
     );
@@ -57,14 +57,14 @@ export function KineticChart({ spec, table }: KineticChartProps) {
   return (
     <figure
       data-result-id={table.result_id}
-      className="mt-4 overflow-hidden rounded-[14px] border border-[var(--alloy)] bg-[var(--porcelain)]"
+      className="paper-card paper-tex [--paper-tex-opacity:0.13] mt-5 overflow-hidden"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--alloy)] px-5 py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--paper-line)]/80 px-5 py-4">
         <div>
-          <figcaption className="text-[15px] font-medium text-[var(--graphite)]">
+          <figcaption className="font-sans text-[20px] font-semibold leading-tight tracking-[-0.015em] text-[var(--paper-ink)]">
             {spec.title}
           </figcaption>
-          <p className="mono-label mt-0.5 text-[11px]">
+          <p className="mt-1 font-sans text-[11.5px] text-[var(--paper-muted)]">
             {table.rows.length} groups
             {table.totalMinorUnits !== undefined && spec.currency
               ? ` · Total ${formatMinorUnits(
@@ -79,16 +79,16 @@ export function KineticChart({ spec, table }: KineticChartProps) {
         <div
           role="group"
           aria-label={`Display mode for ${spec.title}`}
-          className="inline-flex rounded-[8px] bg-[var(--titanium)] p-0.5"
+          className="inline-flex rounded-[9px] bg-[var(--paper-bg)] p-[3px]"
         >
           <button
             type="button"
             aria-pressed={view === "chart"}
             onClick={() => setView("chart")}
-            className={`min-h-[30px] rounded-[6px] px-3 py-1 text-[13px] font-medium transition-colors ${
+            className={`min-h-[30px] rounded-[7px] px-3 py-1 font-sans text-[12.5px] font-medium transition-colors ${
               view === "chart"
-                ? "bg-[var(--porcelain)] text-[var(--graphite)]"
-                : "text-[var(--slate)] hover:text-[var(--graphite)]"
+                ? "bg-[var(--paper-raised)] text-[var(--paper-ink)] shadow-[var(--paper-shadow-pill-raised)]"
+                : "text-[var(--paper-muted)] hover:text-[var(--paper-ink)]"
             }`}
           >
             Chart
@@ -97,10 +97,10 @@ export function KineticChart({ spec, table }: KineticChartProps) {
             type="button"
             aria-pressed={view === "table"}
             onClick={() => setView("table")}
-            className={`min-h-[30px] rounded-[6px] px-3 py-1 text-[13px] font-medium transition-colors ${
+            className={`min-h-[30px] rounded-[7px] px-3 py-1 font-sans text-[12.5px] font-medium transition-colors ${
               view === "table"
-                ? "bg-[var(--porcelain)] text-[var(--graphite)]"
-                : "text-[var(--slate)] hover:text-[var(--graphite)]"
+                ? "bg-[var(--paper-raised)] text-[var(--paper-ink)] shadow-[var(--paper-shadow-pill-raised)]"
+                : "text-[var(--paper-muted)] hover:text-[var(--paper-ink)]"
             }`}
           >
             Table
@@ -108,7 +108,7 @@ export function KineticChart({ spec, table }: KineticChartProps) {
         </div>
       </div>
 
-      <div key="chart-pane" className={view === "chart" ? "block px-2 py-2" : "hidden"}>
+      <div key="chart-pane" className={view === "chart" ? "block px-3 py-2" : "hidden"}>
         <div
           ref={containerRef}
           role="img"
@@ -120,7 +120,7 @@ export function KineticChart({ spec, table }: KineticChartProps) {
 
       {view === "table" && <ResultTable table={table} caption={spec.title} embedded />}
       {view === "chart" && table.provenance && (
-        <p className="mono-label border-t border-[var(--alloy)] px-5 py-3 text-[11px]">
+        <p className="border-t border-[var(--paper-line)]/80 px-5 py-3 font-sans text-[11.5px] text-[var(--paper-muted)]">
           {table.provenance}
         </p>
       )}

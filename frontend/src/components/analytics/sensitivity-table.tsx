@@ -22,7 +22,7 @@ export function SensitivityTable({ table }: { table: SensitivityTableData }) {
     <section
       data-testid="sensitivity-table"
       data-result-id={table.result_id}
-      className="mt-4 overflow-hidden rounded-[14px] border border-[var(--alloy)] bg-[var(--porcelain)]"
+      className="paper-card paper-tex [--paper-tex-opacity:0.13] mt-5 overflow-hidden"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--alloy)] px-5 py-3.5">
         <div>
@@ -44,11 +44,11 @@ export function SensitivityTable({ table }: { table: SensitivityTableData }) {
           <caption id={captionId} className="sr-only">
             {table.title}
           </caption>
-          <thead className="sticky top-0 z-10 bg-[var(--porcelain)]">
+          <thead className="sticky top-0 z-10 bg-[var(--paper-raised)]">
             <tr>
               <th
                 scope="col"
-                className="mono-label sticky left-0 z-20 whitespace-nowrap border-b border-[var(--alloy)] bg-[var(--porcelain)] pb-2.5 pr-4 text-[11px] font-normal uppercase"
+                className="mono-label sticky left-0 z-20 whitespace-nowrap border-b border-[var(--paper-line)] bg-[var(--paper-raised)] pb-2.5 pr-4 text-[11px] font-medium uppercase"
               >
                 {table.row_axis.label}
                 {table.col_axis ? ` \\ ${table.col_axis.label}` : ""}
@@ -69,7 +69,7 @@ export function SensitivityTable({ table }: { table: SensitivityTableData }) {
               <tr key={rIdx}>
                 <th
                   scope="row"
-                  className="mono-label sticky left-0 whitespace-nowrap border-b border-[var(--alloy)]/50 bg-[var(--porcelain)] py-2 pr-4 text-[12px] font-medium text-[var(--graphite)]"
+                  className="sticky left-0 whitespace-nowrap border-b border-[var(--paper-line)]/60 bg-[var(--paper-raised)] py-2 pr-4 font-sans text-[12px] font-medium text-[var(--paper-ink)]"
                 >
                   {rowLabel}
                 </th>

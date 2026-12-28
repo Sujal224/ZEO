@@ -25,14 +25,14 @@ export function MermaidDiagram({ definition, caption }: MermaidDiagramProps) {
           securityLevel: "strict",
           theme: "base",
           themeVariables: {
-            background: "#F6F6F2",
-            primaryColor: "#E9E9E6",
-            primaryTextColor: "#1C2224",
-            primaryBorderColor: "#C8CAC7",
-            lineColor: "#565D5C",
-            secondaryColor: "#F6F6F2",
-            tertiaryColor: "#E9E9E6",
-            fontFamily: "Geist, ui-sans-serif, system-ui, sans-serif",
+            background: "#FAF5EC",
+            primaryColor: "#EDE3D3",
+            primaryTextColor: "#29251F",
+            primaryBorderColor: "#D8CBB9",
+            lineColor: "#71685D",
+            secondaryColor: "#FAF5EC",
+            tertiaryColor: "#EDE3D3",
+            fontFamily: "DM Sans, ui-sans-serif, system-ui, sans-serif",
           },
         });
         const { svg } = await mermaid.render(`zeo-m-${rawId}`, definition);
@@ -50,10 +50,10 @@ export function MermaidDiagram({ definition, caption }: MermaidDiagramProps) {
   }, [definition, rawId]);
 
   return (
-    <figure className="mt-4 overflow-hidden rounded-[12px] border border-[var(--alloy)] bg-[var(--porcelain)] p-4">
+    <figure className="paper-card paper-tex [--paper-tex-opacity:0.13] mt-5 overflow-hidden p-5">
       {caption && <figcaption className="mono-label mb-3 text-[11px] uppercase">{caption}</figcaption>}
       {error ? (
-        <pre className="overflow-x-auto font-mono text-[12px] text-[var(--slate)]">{definition}</pre>
+        <pre className="overflow-x-auto font-mono text-[12px] text-[var(--paper-muted)]">{definition}</pre>
       ) : svgMarkup ? (
         <div
           className="overflow-x-auto [&>svg]:mx-auto [&>svg]:max-w-full"

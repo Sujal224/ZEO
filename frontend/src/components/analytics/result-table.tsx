@@ -23,8 +23,8 @@ export function ResultTable({ table, caption = "Calculation results", embedded =
       data-result-id={table.result_id}
       className={
         embedded
-          ? "bg-[var(--porcelain)]"
-          : "my-3 overflow-hidden rounded-[14px] border border-[var(--alloy)] bg-[var(--porcelain)]"
+          ? "bg-[var(--paper-raised)]"
+          : "paper-card paper-tex [--paper-tex-opacity:0.12] my-4 overflow-hidden"
       }
     >
       <div
@@ -37,7 +37,7 @@ export function ResultTable({ table, caption = "Calculation results", embedded =
           <caption id={captionId} className="sr-only">
             {caption}
           </caption>
-          <thead className="sticky top-0 z-10 bg-[var(--porcelain)]">
+          <thead className="sticky top-0 z-10 bg-[var(--paper-raised)]">
             <tr>
               {table.columns.map((col) => (
                 <th
@@ -77,7 +77,7 @@ export function ResultTable({ table, caption = "Calculation results", embedded =
                       <th
                         key={col.key}
                         scope="row"
-                        className={`${cellClass} sticky left-0 bg-[var(--porcelain)] font-medium`}
+                        className={`${cellClass} sticky left-0 bg-[var(--paper-raised)] font-medium`}
                       >
                         {display}
                       </th>
