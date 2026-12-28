@@ -215,7 +215,7 @@ export function FocusSidebar() {
             </Link>
           )}
         </div>
-        <ul className="grid min-w-0 gap-[5px]">
+        <ul className="grid min-w-0 gap-0.5">
           {displayConversations.slice(0, 5).map((item) => {
             const href = `/chat/${item.id}`;
             const active = pathname === href;
@@ -226,10 +226,10 @@ export function FocusSidebar() {
                   title={item.title}
                   onClick={() => isMobile && setMobileOpen(false)}
                   className={cn(
-                    "paper-tex paper-pill-recent [--paper-tex-opacity:0.38] flex min-h-[34px] w-full min-w-0 items-center px-3 py-[7px] font-sans text-[13.5px] transition-all duration-150 hover:translate-y-[-0.5px]",
+                    "flex min-h-[32px] w-full min-w-0 items-center rounded-[8px] px-2 py-[6px] font-sans text-[13.5px] transition-colors duration-150",
                     active
-                      ? "bg-[var(--paper-bg)] font-medium text-[var(--paper-ink)]"
-                      : "text-[var(--paper-muted)] hover:text-[var(--paper-ink)]"
+                      ? "bg-[var(--paper-bg)]/85 font-medium text-[var(--paper-ink)]"
+                      : "text-[var(--paper-muted)] hover:bg-[var(--paper-bg)]/55 hover:text-[var(--paper-ink)]"
                   )}
                 >
                   <span className="block w-full truncate">{item.title}</span>

@@ -17,8 +17,7 @@ interface DirectionalMarkProps {
 
 /**
  * Single source of truth for ZEO's 3-segment split-Z monogram.
- * Default `paper` tone uses two-tone split Z:
- * upper/lower bars `#83827E` (silver), diagonal `#000000` (black).
+ * Default `paper` tone uses solid silver split Z (`#83827E`).
  */
 export function DirectionalMark({
   height = 46,
@@ -33,7 +32,7 @@ export function DirectionalMark({
     : tone === "terracotta" || tone === "vermilion"
       ? "#C24E32"
       : "#29251F";
-  const diagFill = isTwoTone ? "#000000" : barFill;
+  const diagFill = barFill;
 
   return (
     <span
