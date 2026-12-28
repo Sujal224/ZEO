@@ -41,8 +41,8 @@ export function ModelSelector({ className }: { className?: string }) {
   const buttonLabel = hasLiveModels
     ? activeOption?.label ?? "Auto"
     : isLoading
-      ? "Loading…"
-      : "No model";
+      ? "Auto"
+      : "Auto";
 
   useEffect(() => {
     if (!open) return;
@@ -76,8 +76,8 @@ export function ModelSelector({ className }: { className?: string }) {
         aria-label={`Model selector: ${buttonLabel}`}
         onClick={() => setOpen((prev) => !prev)}
         className={cn(
-          "inline-flex h-[32px] items-center gap-1 rounded-[8px] px-2 font-sans text-[14px] font-medium leading-none tracking-[-0.01em] text-[var(--graphite)]/85 outline-none transition-colors duration-150 hover:bg-[var(--titanium)]/75 hover:text-[var(--graphite)] focus-visible:bg-[var(--titanium)]/75",
-          open && "bg-[var(--titanium)]/85 text-[var(--graphite)]"
+          "inline-flex h-[34px] items-center gap-[5px] rounded-[9px] px-[10px] font-sans text-[13px] font-medium leading-[1.4] text-[var(--paper-muted)] outline-none transition-colors duration-150 hover:bg-[var(--paper-bg)]/70 hover:text-[var(--paper-ink)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#c3b19a]",
+          open && "bg-[var(--paper-bg)]/80 text-[var(--paper-ink)]"
         )}
       >
         <span className="whitespace-nowrap">{buttonLabel}</span>
@@ -100,7 +100,7 @@ export function ModelSelector({ className }: { className?: string }) {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 4, scale: 0.98 }}
             transition={{ duration: 0.16, ease: KINETIC_EASE }}
-            className="absolute bottom-[calc(100%+10px)] right-0 z-50 w-[236px] origin-bottom-right rounded-[14px] border border-[var(--alloy)]/70 bg-[var(--porcelain)]/95 p-1.5 backdrop-blur-md shadow-[0_14px_38px_-12px_rgba(28,34,36,0.2),0_1px_4px_rgba(28,34,36,0.05)]"
+            className="absolute bottom-[calc(100%+24px)] right-0 z-50 w-[236px] origin-bottom-right rounded-[16px] border border-[var(--paper-line)] bg-[var(--paper-raised)] p-1.5 shadow-[0_16px_38px_-14px_rgb(107_81_51/0.28)]"
           >
             {hasLiveModels ? (
               <ul className="grid gap-0.5">

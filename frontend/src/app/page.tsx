@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { motion } from "motion/react";
-import { Menu, PanelLeftOpen } from "lucide-react";
+import { FileText, FlaskConical, Layers, Menu, PanelLeftOpen, PenLine } from "lucide-react";
 import { FocusSidebar } from "@/components/layout/focus-sidebar";
-import { DirectionalMark } from "@/components/brand/directional-mark";
+import { DirectionalMark, IncognitoMark } from "@/components/brand/directional-mark";
+import { ZeoWordmark } from "@/components/brand/zeo-wordmark";
 import { KineticComposer } from "@/components/composer/kinetic-composer";
 import {
   useCreateConversationMutation,
@@ -15,13 +16,29 @@ import {
 import { KINETIC_EASE, KINETIC_SPRING } from "@/lib/motion";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 
+function getClientGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return "Good Morning";
+  if (hour < 17) return "Good Afternoon";
+  return "Good Evening";
+}
+
+function getServerGreeting(): string {
+  return "Good Afternoon";
+}
+
+function subscribeNoop(): () => void {
+  return () => undefined;
+}
+
 /**
- * Primary workspace — exact match to Figma frame `A / Focus` (node 2:118, 1440 × 900).
- * Keeps zero extra chrome on the resting view to preserve architectural calm.
+ * Primary workspace matching Figma `01 / Home Workspace` (3:2) and `05 / Mobile Home` (8:124).
  */
 export default function FocusWorkspacePage() {
   const router = useRouter();
   const [dispatchError, setDispatchError] = useState<string | null>(null);
+  const greeting = useSyncExternalStore(subscribeNoop, getClientGreeting, getServerGreeting);
+
   const sidebarCollapsed = useWorkspaceStore((s) => s.sidebarCollapsed);
   const toggleSidebar = useWorkspaceStore((s) => s.toggleSidebar);
   const setMobileSidebarOpen = useWorkspaceStore((s) => s.setMobileSidebarOpen);
@@ -37,6 +54,10 @@ export default function FocusWorkspacePage() {
   const sessionQuery = useSessionQuery();
   const createConv = useCreateConversationMutation();
   const uploadDoc = useUploadDocumentMutation();
+
+  const rawName = sessionQuery.data?.display_name?.trim() ?? "";
+  const firstName = rawName.split(/\s+/)[0] ?? "";
+  const headline = firstName ? `${greeting}, ${firstName}.` : `${greeting}.`;
 
   const handleSend = async ({ prompt, attachments }: { prompt: string; attachments: string[] }) => {
     setDispatchError(null);
@@ -96,9 +117,12 @@ export default function FocusWorkspacePage() {
     router.push(`/chat/${id}?q=${encodedPrompt}${encodedSource ? `&src=${encodedSource}` : ""}`);
   };
 
-  const quickActions = [
+  const starterCards = [
     {
-      label: "Analyze a document",
+      title: "Documents",
+      desktopCopy: "Read PDFs and Word files with citations.",
+      mobileCopy: "Ask PDFs with citations.",
+      icon: FileText,
       onClick: () => {
         setMode("documents");
         if (!sessionQuery.isLive) {
@@ -108,7 +132,10 @@ export default function FocusWorkspacePage() {
       },
     },
     {
-      label: "Explore data",
+      title: "Data",
+      desktopCopy: "Exact spreadsheet math and clear charts.",
+      mobileCopy: "Spreadsheet math & charts.",
+      icon: Layers,
       onClick: () => {
         setMode("analytics");
         if (!sessionQuery.isLive) {
@@ -118,99 +145,148 @@ export default function FocusWorkspacePage() {
       },
     },
     {
-      label: "Create an image",
+      title: "Compare",
+      desktopCopy: "Cross-check numbers against written rules.",
+      mobileCopy: "Cross-check sources.",
+      icon: PenLine,
       onClick: () => {
-        setMode("image");
-        setDraft("Minimal hardware launch frame on warm Titanium surface");
+        setMode("mixed");
+        setDraft("Compare Q2 revenue against the margin floor in our quarterly memo.");
+      },
+    },
+    {
+      title: "Research",
+      desktopCopy: "Synthesize answers strictly from your files.",
+      mobileCopy: "Grounded Q&A answers.",
+      icon: FlaskConical,
+      onClick: () => {
+        setMode("auto");
+        setDraft("Summarize key risks and action items across my uploaded files.");
       },
     },
   ];
 
   return (
-    <div className="flex min-h-dvh w-full bg-[var(--titanium)]">
+    <div className="flex min-h-dvh w-full bg-[var(--paper-surface)]">
       <FocusSidebar />
 
-      <main className="relative flex min-h-dvh min-w-0 flex-1 flex-col">
-        {/* Top bar — exact Figma offsets: Auto ↓ at (36, 33), PRIVATE SESSION at right: 53, top: 35 */}
-        <header className="flex h-[84px] shrink-0 items-center justify-between px-6 lg:pl-[36px] lg:pr-[53px]">
+      <main className="paper-tex [--paper-tex-opacity:0.88] max-sm:[--paper-tex-opacity:0.92] relative flex min-h-dvh min-w-0 flex-1 flex-col bg-[var(--paper-surface)]">
+        {/* Top bar — mobile hamburger + wordmark, right Incognito + PRIVATE SESSION */}
+        <header className="flex h-[68px] shrink-0 items-center justify-between px-5 sm:h-[76px] lg:pl-8 lg:pr-11">
           <div className="flex items-center gap-3">
             <button
               type="button"
               onClick={() => setMobileSidebarOpen(true)}
               aria-label="Open navigation menu"
-              className="inline-flex size-8 items-center justify-center rounded-md text-[var(--graphite)] hover:bg-[var(--porcelain)] lg:hidden"
+              className="inline-flex size-9 items-center justify-center rounded-[8px] text-[var(--paper-ink)] hover:bg-[var(--paper-bg)]/80 lg:hidden"
             >
-              <Menu className="size-4" />
+              <Menu className="size-[19px]" strokeWidth={1.6} />
             </button>
+            <span className="lg:hidden">
+              <ZeoWordmark height={23} />
+            </span>
             {sidebarCollapsed && (
               <button
                 type="button"
                 onClick={toggleSidebar}
                 aria-label="Expand sidebar"
-                className="hidden size-8 items-center justify-center rounded-md text-[var(--graphite)] hover:bg-[var(--porcelain)] lg:inline-flex"
+                className="hidden size-9 items-center justify-center rounded-[8px] text-[var(--paper-ink)] hover:bg-[var(--paper-bg)]/80 lg:inline-flex"
               >
-                <PanelLeftOpen className="size-4" />
+                <PanelLeftOpen className="size-[17px]" strokeWidth={1.6} />
               </button>
             )}
           </div>
 
-          <p className="mono-label whitespace-nowrap">PRIVATE SESSION</p>
+          <p className="mono-label inline-flex items-center gap-2 whitespace-nowrap text-[11px] uppercase tracking-[0.06em] text-[var(--paper-muted)]">
+            <IncognitoMark className="text-[var(--paper-muted)]" />
+            <span>
+              PRIVATE<span className="hidden sm:inline"> SESSION</span>
+            </span>
+          </p>
         </header>
 
-        {/* Center hero + Composer — exact Figma vertical cadence inside 900px viewport */}
-        <section className="flex flex-1 flex-col items-center px-4 pb-16 pt-[64px] sm:pt-[120px] lg:pt-[160px]">
+        {/* Centered hero greeting + 4 tactile starter cards */}
+        <section className="flex flex-1 flex-col items-center justify-center px-4 pb-8 pt-6 sm:px-8 sm:pt-4">
           <motion.div
             initial={{ opacity: 0, y: 10, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             transition={{ duration: 0.36, ease: KINETIC_EASE }}
           >
-            <DirectionalMark height={68} tone="vermilion" />
+            <span className="hidden sm:inline-block">
+              <DirectionalMark height={52} tone="paper" />
+            </span>
+            <span className="sm:hidden">
+              <DirectionalMark height={42} tone="paper" />
+            </span>
           </motion.div>
 
           <motion.h1
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.4, delay: 0.05, ease: KINETIC_EASE }}
-            className="mt-[31px] text-center font-sans text-[clamp(2rem,4vw,44px)] font-medium leading-[normal] tracking-[-0.04em] text-[var(--graphite)]"
+            className="font-display mt-5 max-w-[540px] text-balance text-center text-[38px] font-medium leading-[1.06] tracking-[-0.015em] text-[var(--paper-ink)] sm:text-[60px]"
           >
-            What would you like to explore?
+            {headline}
           </motion.h1>
 
-          <motion.div
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.42, delay: 0.1, ease: KINETIC_EASE }}
-            className="mt-[38px] flex w-full flex-col items-center gap-2"
-          >
-            <KineticComposer onSend={(payload) => void handleSend(payload)} />
-            {dispatchError && (
-              <p className="font-mono text-[12px] text-[var(--vermilion)]">{dispatchError}</p>
-            )}
-          </motion.div>
-
-          <motion.nav
-            aria-label="Quick actions"
+          <motion.p
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.38, delay: 0.16, ease: KINETIC_EASE }}
-            className="mt-[33px] flex flex-wrap items-center justify-center gap-x-[42px] gap-y-3 font-sans text-[15px] font-medium leading-normal tracking-[-0.01em] text-[var(--graphite)]"
+            transition={{ duration: 0.38, delay: 0.09, ease: KINETIC_EASE }}
+            className="mt-4 text-center font-sans text-[10px] font-medium uppercase tracking-[0.07em] text-[var(--paper-muted)] sm:text-[12px]"
           >
-            {quickActions.map((action) => (
-              <motion.button
-                key={action.label}
-                type="button"
-                whileHover={{ y: -1 }}
-                whileTap={{ scale: 0.97 }}
-                transition={KINETIC_SPRING}
-                onClick={action.onClick}
-                className="whitespace-nowrap rounded-md transition-opacity duration-200 hover:opacity-65"
-              >
-                {action.label}
-              </motion.button>
-            ))}
-          </motion.nav>
+            DOCUMENTS · NUMBERS · CLARITY
+          </motion.p>
+
+          <motion.div
+            aria-label="Starter actions"
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.4, delay: 0.14, ease: KINETIC_EASE }}
+            className="mt-8 grid w-full max-w-[792px] grid-cols-2 gap-3 sm:mt-10 sm:grid-cols-4 sm:gap-4"
+          >
+            {starterCards.map((card) => {
+              const Icon = card.icon;
+              return (
+                <motion.button
+                  key={card.title}
+                  type="button"
+                  whileHover={{ y: -2 }}
+                  whileTap={{ scale: 0.985 }}
+                  transition={KINETIC_SPRING}
+                  onClick={card.onClick}
+                  className="paper-card paper-tex [--paper-tex-opacity:0.55] max-sm:[--paper-tex-opacity:0.57] flex min-h-[118px] flex-col items-start justify-start rounded-[20px] p-4 text-left transition-colors hover:border-[var(--paper-muted)]/60 sm:min-h-[174px] sm:rounded-[22px] sm:p-5"
+                >
+                  <Icon
+                    className="mb-3.5 hidden size-[22px] shrink-0 text-[var(--paper-ink)] sm:block"
+                    strokeWidth={1.6}
+                    aria-hidden="true"
+                  />
+                  <span className="font-sans text-[18px] font-semibold leading-[1.18] tracking-[-0.015em] text-[var(--paper-ink)] sm:text-[20px]">
+                    {card.title}
+                  </span>
+                  <span className="mt-2 font-sans text-[14px] font-normal leading-[1.42] text-[var(--paper-muted)] sm:text-[15px]">
+                    <span className="sm:hidden">{card.mobileCopy}</span>
+                    <span className="hidden sm:inline">{card.desktopCopy}</span>
+                  </span>
+                </motion.button>
+              );
+            })}
+          </motion.div>
         </section>
+
+        {/* Bottom anchored pill composer */}
+        <footer className="flex shrink-0 flex-col items-center gap-2 px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-2 sm:px-8 sm:pb-8">
+          <KineticComposer
+            variant="home"
+            onSend={(payload) => void handleSend(payload)}
+          />
+          {dispatchError && (
+            <p className="font-mono text-[12px] text-[var(--paper-accent)]">{dispatchError}</p>
+          )}
+        </footer>
       </main>
     </div>
   );
 }
+

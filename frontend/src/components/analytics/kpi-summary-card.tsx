@@ -26,17 +26,17 @@ export function KpiSummaryCard({ summary }: { summary: FinancialSummaryEvent }) 
       aria-label={summary.title}
       data-testid="kpi-summary-card"
       data-result-id={summary.result_id}
-      className="mt-4 overflow-hidden rounded-[14px] border border-[var(--alloy)] bg-[var(--porcelain)] shadow-[0_1px_2px_rgba(28,34,36,0.03)]"
+      className="paper-card paper-tex [--paper-tex-opacity:0.14] mt-5 overflow-hidden"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--alloy)]/70 px-5 py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--paper-line)]/80 px-5 py-3.5">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <ShieldCheck className="size-4 shrink-0 text-[var(--graphite)]" aria-hidden="true" />
-            <h3 className="truncate text-[15px] font-medium text-[var(--graphite)]">
+            <ShieldCheck className="size-4 shrink-0 text-[var(--paper-ink)]" aria-hidden="true" />
+            <h3 className="truncate font-sans text-[15px] font-semibold text-[var(--paper-ink)]">
               {summary.title}
             </h3>
           </div>
-          <p className="mono-label mt-0.5 text-[11px]">
+          <p className="mt-0.5 font-sans text-[11px] text-[var(--paper-muted)]">
             {summary.sheet_id} · rev {summary.revision} · result {summary.result_id}
           </p>
         </div>
@@ -46,7 +46,7 @@ export function KpiSummaryCard({ summary }: { summary: FinancialSummaryEvent }) 
           aria-expanded={showDetails}
           aria-controls={detailsId}
           onClick={() => setShowDetails((prev) => !prev)}
-          className="inline-flex min-h-[30px] items-center gap-1 rounded-[7px] px-2.5 text-[12px] font-medium text-[var(--slate)] transition-colors hover:bg-[var(--titanium)] hover:text-[var(--graphite)]"
+          className="inline-flex min-h-[30px] items-center gap-1 rounded-[7px] px-2.5 text-[12px] font-medium text-[var(--paper-muted)] transition-colors hover:bg-[var(--paper-bg)] hover:text-[var(--paper-ink)]"
         >
           <span>{showDetails ? "Hide details" : "Calculation details"}</span>
           {showDetails ? (
@@ -64,18 +64,18 @@ export function KpiSummaryCard({ summary }: { summary: FinancialSummaryEvent }) 
           return (
             <div
               key={`${metric.kind}-${idx}`}
-              className="rounded-[10px] border border-[var(--alloy)]/70 bg-[var(--titanium)]/35 p-3.5"
+              className="paper-kpi paper-tex [--paper-tex-opacity:0.22] p-4"
             >
               <div className="flex items-start justify-between gap-2">
-                <span className="font-mono text-[11px] uppercase tracking-[0.03em] text-[var(--slate)]">
+                <span className="font-sans text-[10.5px] font-medium uppercase tracking-[0.06em] text-[var(--paper-muted)]">
                   {metric.label}
                 </span>
                 {metric.favorable !== undefined && (
                   <span
-                    className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-medium ${
+                    className={`rounded-full px-2 py-0.5 font-sans text-[10px] font-medium ${
                       metric.favorable
-                        ? "bg-[var(--titanium)] text-[var(--graphite)]"
-                        : "bg-[var(--vermilion-soft)] text-[var(--graphite)]"
+                        ? "bg-[var(--paper-bg)] text-[var(--paper-ink)]"
+                        : "bg-[var(--paper-accent-soft)] text-[var(--paper-ink)]"
                     }`}
                   >
                     {metric.favorable ? "Favorable" : "Unfavorable"}
@@ -84,14 +84,14 @@ export function KpiSummaryCard({ summary }: { summary: FinancialSummaryEvent }) 
               </div>
 
               <p
-                className={`mt-1.5 text-[20px] font-semibold tracking-[-0.02em] tabular-nums ${
-                  isUndefined ? "text-[var(--slate)]" : "text-[var(--graphite)]"
+                className={`mt-2 font-sans text-[24px] font-semibold leading-[1.08] tracking-[-0.025em] tabular-nums sm:text-[28px] ${
+                  isUndefined ? "text-[var(--paper-muted)]" : "text-[var(--paper-ink)]"
                 }`}
               >
                 {text}
               </p>
 
-              <p className="mt-1 text-[11.5px] leading-[1.4] text-[var(--slate)]">
+              <p className="mt-1.5 text-[11.5px] leading-[1.4] text-[var(--paper-muted)]">
                 {metric.value.kind === "undefined" ? metric.value.reason : metric.formula_note}
               </p>
             </div>
@@ -103,22 +103,20 @@ export function KpiSummaryCard({ summary }: { summary: FinancialSummaryEvent }) 
       {showDetails && (
         <div
           id={detailsId}
-          className="space-y-2.5 border-t border-[var(--alloy)]/70 bg-[var(--titanium)]/25 px-5 py-3.5 text-[12.5px]"
+          className="space-y-2.5 border-t border-[var(--paper-line)]/80 bg-[var(--paper-bg)]/45 px-5 py-3.5 text-[12.5px]"
         >
-          <p className="leading-[1.5] text-[var(--graphite)]">{summary.explanation}</p>
+          <p className="leading-[1.5] text-[var(--paper-ink)]">{summary.explanation}</p>
 
           {summary.identities_verified.length > 0 && (
             <div className="space-y-1">
-              <p className="font-mono text-[11px] uppercase tracking-[0.04em] text-[var(--slate)]">
-                Verified identities
-              </p>
+              <p className="mono-label text-[10.5px] uppercase">Verified identities</p>
               <ul className="flex flex-wrap gap-1.5">
                 {summary.identities_verified.map((idCheck) => (
                   <li
                     key={idCheck}
-                    className="inline-flex items-center gap-1 rounded-md bg-[var(--porcelain)] px-2 py-0.5 font-mono text-[11px] text-[var(--graphite)] ring-1 ring-[var(--alloy)]/60"
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--paper-line)] bg-[var(--paper-raised)] px-2.5 py-0.5 font-mono text-[11px] text-[var(--paper-ink)]"
                   >
-                    <CheckCircle2 className="size-3 shrink-0" aria-hidden="true" />
+                    <CheckCircle2 className="size-3 shrink-0 text-[var(--paper-accent)]" aria-hidden="true" />
                     <span>{idCheck}</span>
                   </li>
                 ))}
@@ -127,7 +125,7 @@ export function KpiSummaryCard({ summary }: { summary: FinancialSummaryEvent }) 
           )}
 
           {summary.warnings.length > 0 && (
-            <p className="font-mono text-[11px] text-[var(--slate)]">
+            <p className="font-mono text-[11px] text-[var(--paper-muted)]">
               Warnings: {summary.warnings.join(" · ")}
             </p>
           )}

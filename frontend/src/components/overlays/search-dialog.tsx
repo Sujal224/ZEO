@@ -108,7 +108,7 @@ export function SearchDialog() {
         if (dialogRef.current) dialogRef.current.returnValue = "";
         setOpen(false);
       }}
-      className="kinetic-dialog m-auto w-[min(600px,calc(100vw-32px))] rounded-[18px] border border-[var(--alloy)] bg-[var(--porcelain)] p-0 text-[var(--graphite)] shadow-xl"
+      className="kinetic-dialog m-auto w-[min(600px,calc(100vw-32px))] rounded-[22px] border border-[var(--paper-line)] bg-[var(--paper-raised)] p-0 text-[var(--paper-ink)] shadow-[var(--paper-shadow-card)]"
     >
       <div className="flex items-center gap-3 border-b border-[var(--alloy)] px-5 py-4">
         <Search className="size-4 shrink-0 text-[var(--slate)]" aria-hidden="true" />

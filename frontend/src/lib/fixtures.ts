@@ -355,7 +355,7 @@ export const CONVERSATION_MESSAGES: Record<string, ChatMessage[]> = {
       status: "complete",
       runId: "r_img_1",
       content:
-        "Image generation is currently disabled until an approved provider and spend budget are configured in **Settings**. Below is the camera and lighting brief using general knowledge (no document citations attached).\n\n- **Backdrop:** Warm matte Titanium `#E9E9E6` sweep\n- **Key light:** Soft 45° top-left diffuser, low contrast fill\n- **Accent:** Single Vermilion `#FF572E` hairline reflection along the chamfer",
+        "Image generation is currently disabled until an approved provider and spend budget are configured in **Settings**. Below is the camera and lighting brief using general knowledge (no document citations attached).\n\n- **Backdrop:** Warm matte Paper `#F7F0E5` sweep\n- **Key light:** Soft 45° top-left diffuser, low contrast fill\n- **Accent:** Single Terracotta `#C24E32` hairline reflection along the chamfer",
       citations: [],
       tables: [],
       charts: [],

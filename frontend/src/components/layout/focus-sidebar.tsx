@@ -4,17 +4,23 @@ import { useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
-import { LogOut } from "lucide-react";
+import { LogOut, PanelLeftClose, X } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { useWorkspaceStore } from "@/stores/workspace-store";
+import { DirectionalMark } from "@/components/brand/directional-mark";
 import { ZeoWordmark } from "@/components/brand/zeo-wordmark";
-import { useConversationsQuery, useSessionQuery } from "@/hooks/use-zeo-api";
+import {
+  useConversationsQuery,
+  useDocumentsQuery,
+  useSessionQuery,
+} from "@/hooks/use-zeo-api";
 import { signOutFirebaseClient } from "@/lib/firebase/client";
 import { KINETIC_EASE, KINETIC_SPRING } from "@/lib/motion";
 import { cn } from "@/lib/cn";
 
 /**
- * Exact Figma `A / Focus` Sidebar (node 2:119 — 252px wide, Porcelain #F6F6F2).
+ * Tactile Paper sidebar extracted from Figma `ZEO — Paper Screens` (nodes 3:3, 6:2, 8:2, 17:2).
+ * Raised/pressed cotton-paper pills, DM Sans SemiBold headings, and raised Account & exit tile.
  */
 export function FocusSidebar() {
   const pathname = usePathname();
@@ -35,6 +41,8 @@ export function FocusSidebar() {
 
   const sessionQuery = useSessionQuery();
   const conversationsQuery = useConversationsQuery(sessionQuery.isLive);
+  const documentsQuery = useDocumentsQuery(sessionQuery.isLive);
+
   const displayConversations =
     sessionQuery.isLive && conversationsQuery.data
       ? conversationsQuery.data.items.map((item) => ({
@@ -45,6 +53,14 @@ export function FocusSidebar() {
           id: item.id,
           title: item.title,
         }));
+
+  const displayDocuments =
+    sessionQuery.isLive && documentsQuery.data
+      ? documentsQuery.data.items.slice(0, 4).map((doc) => ({
+          id: doc.id,
+          name: doc.display_name,
+        }))
+      : [];
 
   const handleNewChat = () => {
     setDraft("");
@@ -82,143 +98,218 @@ export function FocusSidebar() {
   const profileName = sessionQuery.data?.display_name?.trim() || "Workspace";
   const profileInitial = profileName.charAt(0).toUpperCase() || "Z";
 
+  const isHome = pathname === "/";
+  const isFiles = pathname === "/data-control";
+  const isHistory = pathname === "/index" || pathname.startsWith("/chat/");
+  const isSubpage = isFiles || isHistory;
+
+  const navItemClass = (active: boolean) =>
+    cn(
+      "paper-tex flex h-[42px] w-full items-center justify-between px-3 text-left font-sans text-[15px] text-[var(--paper-ink)] transition-transform duration-150 active:scale-[0.985]",
+      active
+        ? "paper-pill-pressed [--paper-tex-opacity:0.45] font-medium"
+        : "paper-pill-raised [--paper-tex-opacity:0.49] font-normal hover:translate-y-[-0.5px]"
+    );
+
   const sidebarContent = (isMobile = false) => (
     <aside
       aria-label="Workspace navigation"
-      className="flex h-dvh w-[252px] shrink-0 flex-col bg-[var(--porcelain)]"
+      className={cn(
+        "paper-tex flex h-dvh w-[260px] shrink-0 flex-col border-r border-[var(--paper-line)] bg-[var(--paper-surface)] px-4 pb-[max(18px,env(safe-area-inset-bottom))] pt-[max(22px,env(safe-area-inset-top))]",
+        isSubpage ? "[--paper-tex-opacity:0.39]" : "[--paper-tex-opacity:0.49]"
+      )}
     >
-      {/* Top Wordmark + collapse arrow — exact Figma coordinates */}
-      <div className="relative h-[96px] shrink-0">
+      {/* Brand lockup + collapse control */}
+      <div className="mb-2 flex items-center justify-between pl-2">
         <Link
           href="/"
           onClick={() => isMobile && setMobileOpen(false)}
-          className="absolute left-[25px] top-[18px] inline-flex items-center"
+          className="inline-flex min-h-[38px] items-center gap-[10px]"
           aria-label="ZEO Home"
         >
-          <ZeoWordmark height={42} />
+          <DirectionalMark height={23} tone="paper" />
+          <ZeoWordmark height={29} />
         </Link>
         <button
           type="button"
           onClick={() => (isMobile ? setMobileOpen(false) : toggleSidebar())}
           aria-label={isMobile ? "Close sidebar" : "Collapse sidebar"}
-          className="absolute left-[204px] top-[26px] inline-flex size-8 items-center justify-center rounded-md font-sans text-[18px] font-normal leading-none text-[var(--graphite)] transition-colors hover:bg-[var(--titanium)]"
+          className="inline-flex size-9 items-center justify-center rounded-[8px] text-[var(--paper-muted)] transition-colors hover:bg-[var(--paper-bg)]/80 hover:text-[var(--paper-ink)]"
         >
-          ←
+          {isMobile ? (
+            <X className="size-[17px]" strokeWidth={1.6} aria-hidden="true" />
+          ) : (
+            <PanelLeftClose className="size-[17px]" strokeWidth={1.6} aria-hidden="true" />
+          )}
         </button>
       </div>
 
-      {/* Primary actions */}
-      <div className="px-[16px]">
-        <motion.button
-          type="button"
-          whileTap={{ scale: 0.98 }}
-          transition={KINETIC_SPRING}
-          onClick={handleNewChat}
-          className="flex h-[44px] w-[220px] items-center rounded-[9px] bg-[var(--titanium)] pl-[13px] text-left font-sans text-[16px] font-medium leading-normal text-[var(--graphite)] transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-[var(--alloy)]/55 whitespace-pre"
-        >
-          {"＋   New chat"}
-        </motion.button>
-      </div>
+      {/* Tactile Espresso New chat button */}
+      <motion.button
+        type="button"
+        whileTap={{ scale: 0.985 }}
+        transition={KINETIC_SPRING}
+        onClick={handleNewChat}
+        className="paper-dark-btn paper-tex [--paper-tex-opacity:0.19] flex h-[44px] w-full items-center justify-center px-4 font-sans text-[14px] font-medium transition-opacity duration-150 hover:opacity-94"
+      >
+        New chat
+      </motion.button>
 
-      <nav className="mt-[22px] flex flex-col">
+      {/* Primary tactile nav pills */}
+      <nav aria-label="Primary sections" className="mt-[14px] flex flex-col gap-[5px]">
+        <Link
+          href="/"
+          aria-current={isHome ? "page" : undefined}
+          onClick={() => isMobile && setMobileOpen(false)}
+          className={navItemClass(isHome)}
+        >
+          <span>Home</span>
+        </Link>
+
         <button
           type="button"
           onClick={() => {
             setMobileOpen(false);
             setSearchOpen(true);
           }}
-          className="flex h-[44px] items-center justify-between pl-[29px] pr-[28px] text-left font-sans text-[16px] font-normal leading-normal text-[var(--graphite)] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-[var(--titanium)]/60 hover:pl-[32px]"
+          className={navItemClass(false)}
         >
           <span>Search</span>
-          <span className="mono-label whitespace-nowrap">⌘ K</span>
+          <span className="font-sans text-[11px] font-medium tracking-[0.06em] text-[var(--paper-muted)]">
+            ⌘ K
+          </span>
         </button>
 
         <Link
           href="/data-control"
+          aria-current={isFiles ? "page" : undefined}
           onClick={() => isMobile && setMobileOpen(false)}
-          className={cn(
-            "flex h-[44px] items-center pl-[29px] font-sans text-[16px] font-normal leading-normal text-[var(--graphite)] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-[var(--titanium)]/60 hover:pl-[32px]",
-            pathname === "/data-control" && "font-medium"
-          )}
+          className={navItemClass(isFiles)}
         >
-          Files
+          <span>Files</span>
+        </Link>
+
+        <Link
+          href="/index"
+          aria-current={isHistory ? "page" : undefined}
+          onClick={() => isMobile && setMobileOpen(false)}
+          className={navItemClass(isHistory)}
+        >
+          <span>History</span>
         </Link>
       </nav>
 
-      {/* Recent conversations */}
-      <div className="mt-[51px] flex-1 overflow-y-auto px-0 scrollable-region">
-        <p className="mono-label mb-[23px] pl-[29px]">RECENT</p>
-        <ul className="grid gap-[22px]">
-          {displayConversations.map((item) => {
+      {/* Scrollable Recent conversations & documents — zero visible scrollbars */}
+      <div className="no-scrollbar mt-[22px] min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain pb-2">
+        <div className="flex items-baseline justify-between gap-2 px-2 pb-[8px]">
+          <h2 className="font-sans text-[15px] font-semibold leading-[1.24] tracking-[-0.002em] text-[var(--paper-ink)]">
+            Recent conversations
+          </h2>
+          {displayConversations.length > 5 && (
+            <Link
+              href="/index"
+              onClick={() => isMobile && setMobileOpen(false)}
+              className="shrink-0 font-sans text-[11.5px] font-medium text-[var(--paper-muted)] transition-colors hover:text-[var(--paper-ink)]"
+            >
+              All ({displayConversations.length})
+            </Link>
+          )}
+        </div>
+        <ul className="grid min-w-0 gap-[5px]">
+          {displayConversations.slice(0, 5).map((item) => {
             const href = `/chat/${item.id}`;
             const active = pathname === href;
             return (
-              <li key={item.id}>
+              <li key={item.id} className="min-w-0">
                 <Link
                   href={href}
+                  title={item.title}
                   onClick={() => isMobile && setMobileOpen(false)}
                   className={cn(
-                    "block truncate pl-[29px] pr-4 font-sans text-[15px] font-normal leading-normal transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:translate-x-[3px] hover:text-[var(--graphite)]",
-                    active ? "font-medium text-[var(--graphite)]" : "text-[var(--slate)]"
+                    "paper-tex paper-pill-recent [--paper-tex-opacity:0.38] flex min-h-[34px] w-full min-w-0 items-center px-3 py-[7px] font-sans text-[13.5px] transition-all duration-150 hover:translate-y-[-0.5px]",
+                    active
+                      ? "bg-[var(--paper-bg)] font-medium text-[var(--paper-ink)]"
+                      : "text-[var(--paper-muted)] hover:text-[var(--paper-ink)]"
                   )}
                 >
-                  {item.title}
+                  <span className="block w-full truncate">{item.title}</span>
                 </Link>
               </li>
             );
           })}
           {displayConversations.length === 0 && (
-            <li className="pl-[29px] pr-4 font-sans text-[13px] text-[var(--slate)]">
-              No conversations yet.
+            <li className="px-2 py-1 text-[13px] text-[var(--paper-muted)]">
+              Your messages will appear here.
+            </li>
+          )}
+        </ul>
+
+        <h2 className="mt-[20px] px-2 pb-[6px] font-sans text-[15px] font-semibold leading-[1.24] tracking-[-0.002em] text-[var(--paper-ink)]">
+          Recent documents
+        </h2>
+        <ul className="grid min-w-0 gap-0.5">
+          {displayDocuments.map((doc) => (
+            <li key={doc.id} className="min-w-0">
+              <Link
+                href="/data-control"
+                title={doc.name}
+                onClick={() => isMobile && setMobileOpen(false)}
+                className="flex min-h-[32px] w-full min-w-0 items-center rounded-[8px] px-2 py-[6px] font-sans text-[13.5px] text-[var(--paper-muted)] transition-colors duration-150 hover:bg-[var(--paper-bg)]/55 hover:text-[var(--paper-ink)]"
+              >
+                <span className="block w-full truncate">{doc.name}</span>
+              </Link>
+            </li>
+          ))}
+          {displayDocuments.length === 0 && (
+            <li className="px-2 py-1 text-[13px] text-[var(--paper-muted)]">
+              No documents yet.
             </li>
           )}
         </ul>
       </div>
 
-      {/* Bottom Settings + Profile / Sign out anchored with hairline rule */}
-      <div className="shrink-0 pb-[26px]">
-        <div className="mx-[24px] mb-[18px] h-px bg-[var(--alloy)]" />
-        <button
-          type="button"
-          onClick={() => {
-            setMobileOpen(false);
-            setSettingsOpen(true);
-          }}
-          className="block w-full pl-[28px] pb-[14px] text-left font-sans text-[15px] font-normal leading-normal text-[var(--graphite)] transition-opacity hover:opacity-70"
-        >
-          Settings
-        </button>
-
-        {sessionQuery.isLive && (
-          <div className="mx-[16px] flex items-center justify-between gap-2 rounded-[10px] px-[10px] py-[8px]">
-            <div className="flex min-w-0 items-center gap-[10px]">
-              <span
-                aria-hidden="true"
-                className="grid size-[30px] shrink-0 place-items-center rounded-full bg-[var(--graphite)] font-sans text-[12px] font-medium text-[var(--porcelain)]"
-              >
-                {profileInitial}
+      {/* Raised bottom Account & exit Paper tile (click name/avatar for Settings) */}
+      <div className="mt-2 shrink-0 border-t border-[var(--paper-line)] pt-2">
+        <div className="paper-account-tile paper-tex [--paper-tex-opacity:0.49] flex h-[62px] w-full items-center justify-between gap-2 px-[14px]">
+          <button
+            type="button"
+            onClick={() => {
+              setMobileOpen(false);
+              setSettingsOpen(true);
+            }}
+            aria-label="Settings"
+            title="Open settings"
+            className="flex min-w-0 flex-1 items-center gap-[10px] rounded-[8px] py-1 pr-2 text-left transition-opacity hover:opacity-80"
+          >
+            <span
+              aria-hidden="true"
+              className="paper-tex [--paper-tex-opacity:0.22] grid size-[32px] shrink-0 place-items-center rounded-full bg-[var(--paper-ink)] font-sans text-[13px] font-medium text-[var(--paper-raised)] shadow-[0_3px_5px_#6b513329,0_2px_3px_#6b513338,inset_0_1px_1px_#fffdf745,inset_0_-1px_1px_#8b70504a]"
+            >
+              {profileInitial}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate font-sans text-[13.5px] font-medium leading-[1.3] text-[var(--paper-ink)]">
+                {profileName}
               </span>
-              <div className="min-w-0">
-                <p className="truncate font-sans text-[13.5px] font-medium leading-tight text-[var(--graphite)]">
-                  {profileName}
-                </p>
-                <p className="truncate font-mono text-[10.5px] leading-tight text-[var(--slate)]">
-                  Private session
-                </p>
-              </div>
-            </div>
+              <span className="block truncate font-sans text-[10px] font-medium leading-[1.2] tracking-[0.06em] text-[var(--paper-muted)]">
+                Private session
+              </span>
+            </span>
+          </button>
+
+          {sessionQuery.isLive && (
             <button
               type="button"
               onClick={handleSignOut}
               disabled={signingOut}
               aria-label="Sign out"
               title="Sign out"
-              className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-[var(--slate)] transition-colors hover:bg-[var(--titanium)] hover:text-[var(--graphite)] disabled:opacity-50"
+              className="inline-flex size-9 shrink-0 items-center justify-center rounded-[8px] text-[var(--paper-muted)] transition-colors hover:bg-[var(--paper-bg)]/80 hover:text-[var(--paper-ink)] disabled:opacity-50"
             >
-              <LogOut className="size-[15px]" strokeWidth={1.75} aria-hidden="true" />
+              <LogOut className="size-[19px]" strokeWidth={1.35} aria-hidden="true" />
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </aside>
   );
@@ -231,9 +322,9 @@ export function FocusSidebar() {
           <motion.div
             key="desktop-sidebar"
             initial={{ width: 0, opacity: 0 }}
-            animate={{ width: 252, opacity: 1 }}
+            animate={{ width: 260, opacity: 1 }}
             exit={{ width: 0, opacity: 0 }}
-            transition={{ duration: 0.28, ease: KINETIC_EASE }}
+            transition={{ duration: 0.24, ease: KINETIC_EASE }}
             className="hidden shrink-0 overflow-clip lg:block"
           >
             {sidebarContent(false)}
@@ -253,14 +344,14 @@ export function FocusSidebar() {
               exit={{ opacity: 0 }}
               transition={{ duration: 0.16 }}
               onClick={() => setMobileOpen(false)}
-              className="fixed inset-0 bg-[var(--graphite)]/25 backdrop-blur-[1px]"
+              className="fixed inset-0 bg-[var(--paper-ink)]/30 backdrop-blur-[1px]"
             />
             <motion.div
-              initial={{ x: -252 }}
+              initial={{ x: -260 }}
               animate={{ x: 0 }}
-              exit={{ x: -252 }}
-              transition={{ duration: 0.28, ease: KINETIC_EASE }}
-              className="fixed inset-y-0 left-0 z-50 shadow-xl"
+              exit={{ x: -260 }}
+              transition={{ duration: 0.24, ease: KINETIC_EASE }}
+              className="fixed inset-y-0 left-0 z-50 shadow-[0_0_40px_rgb(74_55_33/0.28)]"
             >
               {sidebarContent(true)}
             </motion.div>

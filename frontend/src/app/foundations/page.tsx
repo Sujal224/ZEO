@@ -5,11 +5,11 @@ import { KineticComposer } from "@/components/composer/kinetic-composer";
 import { ProcessingIndicator } from "@/components/brand/processing-indicator";
 
 const SWATCHES = [
-  { name: "Titanium", hex: "#E9E9E6", bg: "bg-[var(--titanium)]", border: false },
-  { name: "Porcelain", hex: "#F6F6F2", bg: "bg-[var(--porcelain)]", border: true },
-  { name: "Alloy", hex: "#C8CAC7", bg: "bg-[var(--alloy)]", border: false },
-  { name: "Graphite", hex: "#1C2224", bg: "bg-[var(--graphite)]", border: false },
-  { name: "Vermilion", hex: "#FF572E", bg: "bg-[var(--vermilion)]", border: false },
+  { name: "Linen", hex: "#EDE3D3", bg: "bg-[var(--paper-bg)]", border: false },
+  { name: "Paper", hex: "#F7F0E5", bg: "bg-[var(--paper-surface)]", border: true },
+  { name: "Raised", hex: "#FAF5EC", bg: "bg-[var(--paper-raised)]", border: true },
+  { name: "Espresso", hex: "#29251F", bg: "bg-[var(--paper-ink)]", border: false },
+  { name: "Terracotta", hex: "#C24E32", bg: "bg-[var(--paper-accent)]", border: false },
 ];
 
 /**
@@ -52,14 +52,22 @@ export default function FoundationsPage() {
 
         <div className="mt-[76px] flex flex-col items-start justify-between gap-12 lg:flex-row lg:items-center">
           <div>
-            <ZeoWordmark height={220} className="hidden lg:inline-block" />
-            <ZeoWordmark height={110} className="lg:hidden" />
+            <span className="hidden lg:inline-block">
+              <ZeoWordmark height={220} />
+            </span>
+            <span className="lg:hidden">
+              <ZeoWordmark height={110} />
+            </span>
             <p className="mt-7 font-sans text-[clamp(1.75rem,3vw,44px)] font-normal leading-normal tracking-[-0.04em] text-[var(--graphite)]">
               Intelligence in motion.
             </p>
           </div>
-          <DirectionalMark height={240} tone="vermilion" className="hidden lg:inline-block" />
-          <DirectionalMark height={120} tone="vermilion" className="lg:hidden" />
+          <span className="hidden lg:inline-block">
+            <DirectionalMark height={240} tone="paper" />
+          </span>
+          <span className="lg:hidden">
+            <DirectionalMark height={120} tone="paper" />
+          </span>
         </div>
 
         <div className="mt-[112px] h-px w-full bg-[var(--alloy)]" />
@@ -78,28 +86,28 @@ export default function FoundationsPage() {
 
         <div className="mt-8 grid grid-cols-1 items-end gap-12 lg:grid-cols-2">
           <div>
-            <p className="font-sans text-[clamp(4rem,8vw,112px)] font-medium leading-none tracking-[-0.06em] text-[var(--graphite)]">
-              Geist
+            <p className="font-display text-[clamp(4rem,8vw,108px)] font-medium leading-none tracking-[-0.02em] text-[var(--paper-ink)]">
+              Lora
             </p>
-            <p className="mt-7 font-sans text-[clamp(1.5rem,2.4vw,32px)] font-medium leading-normal tracking-[-0.03em] text-[var(--graphite)]">
-              What would you like to explore?
+            <p className="font-display mt-7 text-[clamp(1.5rem,2.4vw,32px)] font-medium leading-normal tracking-[-0.015em] text-[var(--paper-ink)]">
+              Good Afternoon, Sujal.
             </p>
-            <p className="mt-4 font-sans text-[18px] text-[var(--graphite)]">
-              Read the report and compare quarterly results.
+            <p className="mt-4 font-sans text-[18px] text-[var(--paper-ink)]">
+              DM Sans — Read the report and compare quarterly results.
             </p>
             <p className="mono-label mt-9 whitespace-pre">
-              {"GEIST MONO     0123456789     18.4%     240 ms"}
+              {"DM SANS + GEIST MONO     0123456789     31.4%     25 MiB"}
             </p>
           </div>
 
           <div className="flex flex-col lg:items-start">
             <div className="flex flex-wrap items-end gap-10">
-              <DirectionalMark height={178} tone="vermilion" />
+              <DirectionalMark height={178} tone="paper" />
               <DirectionalMark height={72} tone="graphite" />
-              <DirectionalMark height={24} tone="graphite-sm" />
+              <DirectionalMark height={24} tone="terracotta" />
             </div>
             <p className="mono-label mt-14 whitespace-pre">
-              {"SPLIT Z    /    3 SEGMENTS    /    24 PX MIN"}
+              {"SPLIT Z    /    #83827E + #000000    /    24 PX MIN"}
             </p>
           </div>
         </div>

@@ -109,7 +109,7 @@ function KineticSwitch({
         layout
         transition={KINETIC_SPRING}
         className={cn(
-          "block size-[20px] rounded-full bg-[var(--porcelain)] shadow-[0_1px_2px_rgba(28,34,36,0.2)]",
+          "block size-[20px] rounded-full bg-[var(--paper-raised)] shadow-[0_1px_2px_rgba(107,81,51,0.28)]",
           checked ? "ml-auto" : "ml-0"
         )}
       />
@@ -122,6 +122,8 @@ export function SettingsDialog() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const sessionQuery = useSessionQuery();
+  const profileName = sessionQuery.data?.display_name?.trim() || "Workspace";
+  const profileInitial = profileName.charAt(0).toUpperCase() || "Z";
   const [activeTab, setActiveTab] = useState<SettingsTab>("general");
   const [resetNotice, setResetNotice] = useState(false);
   const [signingOutAll, setSigningOutAll] = useState(false);
@@ -209,7 +211,7 @@ export function SettingsDialog() {
         if (dialogRef.current) dialogRef.current.returnValue = "";
         setOpen(false);
       }}
-      className="kinetic-dialog m-auto h-[min(580px,calc(100dvh-40px))] w-[min(820px,calc(100vw-24px))] overflow-hidden rounded-[20px] border border-[var(--alloy)] bg-[var(--porcelain)] p-0 text-[var(--graphite)] shadow-[0_24px_64px_-20px_rgba(28,34,36,0.28)]"
+      className="kinetic-dialog m-auto h-[min(580px,calc(100dvh-40px))] w-[min(820px,calc(100vw-24px))] overflow-hidden rounded-[22px] border border-[var(--paper-line)] bg-[var(--paper-raised)] p-0 text-[var(--paper-ink)] shadow-[0_24px_64px_-20px_rgba(107,81,51,0.32)]"
     >
       <div className="flex h-full flex-col sm:flex-row">
         {/* Left Navigation Rail */}
@@ -238,7 +240,7 @@ export function SettingsDialog() {
                   <motion.span
                     layoutId="settings-tab-pill"
                     transition={KINETIC_SPRING}
-                    className="absolute inset-0 rounded-[10px] bg-[var(--porcelain)] shadow-[0_1px_2px_rgba(28,34,36,0.06)]"
+                    className="absolute inset-0 rounded-[10px] bg-[var(--paper-raised)] shadow-[var(--paper-shadow-pill-raised)]"
                   />
                 )}
                 <Icon className="relative z-10 size-4 shrink-0" aria-hidden="true" />
@@ -250,13 +252,15 @@ export function SettingsDialog() {
           <div className="mt-auto hidden border-t border-[var(--alloy)]/70 pt-3 sm:block">
             <div className="flex items-center gap-2.5 px-2">
               <span className="inline-flex size-8 items-center justify-center rounded-full bg-[var(--graphite)] font-sans text-[12px] font-medium text-[var(--porcelain)]">
-                SC
+                {profileInitial}
               </span>
               <div className="min-w-0">
                 <p className="truncate text-[13px] font-medium text-[var(--graphite)]">
-                  Sujal Chandra
+                  {profileName}
                 </p>
-                <p className="mono-label truncate text-[10px]">Private owner</p>
+                <p className="mono-label truncate text-[10px]">
+                  {sessionQuery.isLive ? "Private owner" : "Private session"}
+                </p>
               </div>
             </div>
           </div>
@@ -438,8 +442,8 @@ export function SettingsDialog() {
                             className={cn(
                               "rounded-[7px] px-3 py-1.5 text-[13px] font-medium transition-colors",
                               mode === opt.id
-                                ? "bg-[var(--porcelain)] text-[var(--graphite)] shadow-[0_1px_2px_rgba(28,34,36,0.06)]"
-                                : "text-[var(--slate)] hover:text-[var(--graphite)]"
+                                ? "bg-[var(--paper-raised)] text-[var(--paper-ink)] shadow-[var(--paper-shadow-pill-raised)]"
+                                : "text-[var(--paper-muted)] hover:text-[var(--paper-ink)]"
                             )}
                           >
                             {opt.label}
@@ -469,40 +473,40 @@ export function SettingsDialog() {
                     </section>
 
                     <section className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <div className="rounded-[12px] bg-[var(--titanium)]/65 p-4">
+                      <div className="rounded-[12px] bg-[var(--paper-bg)]/65 p-4">
                         <p className="mono-label text-[10px] uppercase">Brand mark</p>
                         <div className="mt-3 flex items-center gap-4">
-                          <DirectionalMark height={36} tone="vermilion" />
-                          <p className="text-[12px] text-[var(--slate)]">
-                            Split Z monogram · 3 segments
+                          <DirectionalMark height={36} tone="paper" />
+                          <p className="text-[12px] text-[var(--paper-muted)]">
+                            Two-tone split Z · 3 segments
                           </p>
                         </div>
                       </div>
-                      <div className="rounded-[12px] bg-[var(--titanium)]/65 p-4">
+                      <div className="rounded-[12px] bg-[var(--paper-bg)]/65 p-4">
                         <p className="mono-label text-[10px] uppercase">Typography</p>
-                        <p className="mt-2 text-[18px] font-medium tracking-[-0.03em]">
-                          Geist &amp; Geist Mono
+                        <p className="font-display mt-2 text-[20px] font-medium tracking-[-0.01em] text-[var(--paper-ink)]">
+                          Lora &amp; DM Sans
                         </p>
-                        <p className="mono-label mt-1 text-[11px]">Locally bundled · zero CDN</p>
+                        <p className="mono-label mt-1 text-[11px]">Self-hosted at build time</p>
                       </div>
                     </section>
 
-                    <section className="border-t border-[var(--alloy)]/70 pt-5">
-                      <p className="mono-label mb-2.5 text-[10px] uppercase">KINETIC palette</p>
+                    <section className="border-t border-[var(--paper-line)]/70 pt-5">
+                      <p className="mono-label mb-2.5 text-[10px] uppercase">Paper palette</p>
                       <div className="grid grid-cols-5 gap-2">
                         {[
-                          { name: "Titanium", hex: "#E9E9E6" },
-                          { name: "Porcelain", hex: "#F6F6F2" },
-                          { name: "Alloy", hex: "#C8CAC7" },
-                          { name: "Graphite", hex: "#1C2224" },
-                          { name: "Vermilion", hex: "#FF572E" },
+                          { name: "Linen", hex: "#EDE3D3" },
+                          { name: "Paper", hex: "#F7F0E5" },
+                          { name: "Raised", hex: "#FAF5EC" },
+                          { name: "Espresso", hex: "#29251F" },
+                          { name: "Terracotta", hex: "#C24E32" },
                         ].map((s) => (
                           <div key={s.name} className="grid gap-1">
                             <span
-                              className="h-9 rounded-[8px] border border-[var(--alloy)]/50"
+                              className="h-9 rounded-[8px] border border-[var(--paper-line)]/70"
                               style={{ backgroundColor: s.hex }}
                             />
-                            <span className="truncate font-mono text-[10px] text-[var(--slate)]">
+                            <span className="truncate font-mono text-[10px] text-[var(--paper-muted)]">
                               {s.name}
                             </span>
                           </div>

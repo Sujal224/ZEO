@@ -29,10 +29,10 @@ export function FormulaWarningCard({
     <section
       aria-label={`Formula status for ${warning.sheet_id}`}
       data-testid="formula-warning-card"
-      className={`mt-4 rounded-[14px] border p-4 text-[13px] ${
+      className={`mt-4 rounded-[18px] border p-4 text-[13px] ${
         isBlocked
-          ? "border-[var(--vermilion)]/60 bg-[var(--vermilion-soft)]/35"
-          : "border-[var(--alloy)] bg-[var(--porcelain)]"
+          ? "border-[var(--paper-accent)]/60 bg-[var(--paper-accent-soft)]/40"
+          : "paper-card paper-tex [--paper-tex-opacity:0.13]"
       }`}
     >
       <div className="flex items-start gap-2.5">
@@ -125,7 +125,7 @@ export function ConfirmationCard({
     <section
       aria-label={clarification.title}
       data-testid="confirmation-card"
-      className="mt-4 rounded-[14px] border border-[var(--alloy)] bg-[var(--porcelain)] p-4 text-[13px] shadow-[0_1px_2px_rgba(28,34,36,0.03)]"
+      className="paper-card paper-tex [--paper-tex-opacity:0.13] mt-4 p-4 text-[13px]"
     >
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">

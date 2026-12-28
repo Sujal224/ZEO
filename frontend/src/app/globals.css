@@ -2,42 +2,104 @@
 @import "katex/dist/katex.min.css";
 
 :root {
-  --titanium: #e9e9e6;
-  --porcelain: #f6f6f2;
-  --alloy: #c8cac7;
-  --graphite: #1c2224;
-  --slate: #565d5c;
-  --vermilion: #ff572e;
-  --vermilion-soft: #e9cec4;
+  /* Paper design tokens — extracted directly from Figma `ZEO — Paper Screens` (0:1) */
+  --paper-bg: #ede3d3;
+  --paper-surface: #f7f0e5;
+  --paper-raised: #faf5ec;
+  --paper-ink: #29251f;
+  --paper-muted: #71685d;
+  --paper-line: #d8cbb9;
+  --paper-accent: #c24e32;
+  --paper-accent-soft: #ead4c8;
+  --paper-stone: #83827e;
 
-  --surface-canvas: var(--titanium);
-  --surface-elevated: var(--porcelain);
-  --border-hairline: var(--alloy);
-  --ink-primary: var(--graphite);
-  --ink-secondary: var(--slate);
-  --accent-kinetic: var(--vermilion);
+  /* Tactile paper bevel & warm sepia shadows (exact Figma values) */
+  --paper-shadow-card:
+    inset 0 2px 1px #fffdf7,
+    inset 0 -1px 2px #8b70502b,
+    0 2px 3px #6b51331f,
+    0 9px 20px -8px #6b513338;
+  --paper-shadow-pill-raised:
+    inset 0 1px 1px #fffdf7,
+    inset 0 -1px 1px #8b70501f,
+    0 1px 2px #6b513326,
+    0 3px 5px #6b513326;
+  --paper-shadow-pill-pressed:
+    inset 0 1px 2px #8b70503b,
+    inset 0 -1px 1px #fffdf79e,
+    0 1px 2px #6b513317;
+  --paper-shadow-pill-recent:
+    inset 0 1px 1px #fffdf7d1,
+    inset 0 -1px 1px #8b70501f,
+    0 1px 2px #6b51331f,
+    0 3px 5px #6b51331c;
+  --paper-shadow-dark-btn:
+    inset 0 1px 1px #fffdf733,
+    inset 0 -1px 1px #8b705054,
+    0 2px 3px #6b513340,
+    0 3px 7px #6b513326;
+  --paper-shadow-btn:
+    inset 0 1px 0 #ffffff,
+    0 1px 3px #6b513333;
+
+  /* Compatibility aliases so existing views stay unified in place */
+  --titanium: var(--paper-bg);
+  --porcelain: var(--paper-surface);
+  --alloy: var(--paper-line);
+  --graphite: var(--paper-ink);
+  --slate: var(--paper-muted);
+  --vermilion: var(--paper-accent);
+  --vermilion-soft: var(--paper-accent-soft);
+
+  --surface-canvas: var(--paper-surface);
+  --surface-elevated: var(--paper-raised);
+  --border-hairline: var(--paper-line);
+  --ink-primary: var(--paper-ink);
+  --ink-secondary: var(--paper-muted);
+  --accent-kinetic: var(--paper-accent);
   --ease-kinetic: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --font-display: var(--font-lora), "Lora", Georgia, serif;
+  --font-ui: var(--font-dm-sans), "DM Sans", ui-sans-serif, system-ui, sans-serif;
 }
 
 @theme inline {
-  --color-titanium: #e9e9e6;
-  --color-porcelain: #f6f6f2;
-  --color-alloy: #c8cac7;
-  --color-graphite: #1c2224;
-  --color-slate: #565d5c;
-  --color-vermilion: #ff572e;
-  --color-vermilion-soft: #e9cec4;
+  --color-paper-bg: #ede3d3;
+  --color-paper-surface: #f7f0e5;
+  --color-paper-raised: #faf5ec;
+  --color-paper-ink: #29251f;
+  --color-paper-muted: #71685d;
+  --color-paper-line: #d8cbb9;
+  --color-paper-accent: #c24e32;
+  --color-paper-accent-soft: #ead4c8;
+  --color-paper-stone: #83827e;
 
-  --font-sans: var(--font-geist-sans), "Geist", ui-sans-serif, system-ui, sans-serif;
+  --color-titanium: #ede3d3;
+  --color-porcelain: #f7f0e5;
+  --color-alloy: #d8cbb9;
+  --color-graphite: #29251f;
+  --color-slate: #71685d;
+  --color-vermilion: #c24e32;
+  --color-vermilion-soft: #ead4c8;
+
+  /* Semantic tokens consumed by GraphEvidenceView */
+  --color-card: #faf5ec;
+  --color-card-foreground: #29251f;
+  --color-border: #d8cbb9;
+  --color-muted: #ede3d3;
+  --color-muted-foreground: #71685d;
+
+  --font-serif: var(--font-lora), "Lora", Georgia, serif;
+  --font-sans: var(--font-dm-sans), "DM Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), "Geist Mono", ui-monospace, monospace;
 }
 
 @layer base {
   html,
   body {
-    background-color: var(--titanium);
-    color: var(--graphite);
-    font-family: var(--font-geist-sans), "Geist", ui-sans-serif, system-ui, sans-serif;
+    background-color: var(--paper-surface);
+    color: var(--paper-ink);
+    font-family: var(--font-ui);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     overflow-x: clip;
@@ -48,8 +110,8 @@
   }
 
   :focus-visible:not(.kinetic-composer-input) {
-    outline: 2px solid rgb(28 34 36 / 0.32);
-    outline-offset: 2px;
+    outline: 2px solid var(--paper-ink);
+    outline-offset: 3px;
   }
 
   .kinetic-composer-input,
@@ -63,6 +125,98 @@
   }
 }
 
+/* Single-asset cotton fiber paper overlay controlled by --paper-tex-opacity */
+@layer components {
+  .paper-tex {
+    position: relative;
+    isolation: isolate;
+  }
+
+  .paper-tex::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    z-index: -1;
+    background-image: url("/textures/paper-cotton.png");
+    background-size: 482px 413px;
+    background-position: top left;
+    background-repeat: repeat;
+    opacity: var(--paper-tex-opacity, 0.49);
+  }
+
+  @media (max-width: 639px) {
+    .paper-tex::before {
+      background-size: 420px 360px;
+    }
+  }
+
+  .paper-card {
+    background-color: var(--paper-raised);
+    border: 1px solid var(--paper-line);
+    border-radius: 22px;
+    box-shadow: var(--paper-shadow-card);
+  }
+
+  .paper-kpi {
+    background-color: var(--paper-raised);
+    border: 1px solid var(--paper-line);
+    border-radius: 18px;
+    box-shadow: var(--paper-shadow-card);
+  }
+
+  .paper-composer {
+    background-color: var(--paper-raised);
+    border: 1px solid var(--paper-line);
+    border-radius: 32px;
+    box-shadow: var(--paper-shadow-card);
+  }
+
+  .paper-pill-raised {
+    background-color: var(--paper-raised);
+    border: 1px solid var(--paper-line);
+    border-radius: 10px;
+    box-shadow: var(--paper-shadow-pill-raised);
+  }
+
+  .paper-pill-pressed {
+    background-color: var(--paper-bg);
+    border: 1px solid var(--paper-line);
+    border-radius: 10px;
+    box-shadow: var(--paper-shadow-pill-pressed);
+  }
+
+  .paper-pill-recent {
+    background-color: var(--paper-raised);
+    border: 1px solid var(--paper-line);
+    border-radius: 8px;
+    box-shadow: var(--paper-shadow-pill-recent);
+  }
+
+  .paper-dark-btn {
+    background-color: var(--paper-ink);
+    color: var(--paper-raised);
+    border-radius: 10px;
+    box-shadow: var(--paper-shadow-dark-btn);
+  }
+
+  .paper-btn-tactile {
+    background-color: var(--paper-raised);
+    box-shadow: var(--paper-shadow-btn);
+  }
+
+  .paper-account-tile {
+    background-color: var(--paper-raised);
+    border-radius: 10px;
+    box-shadow: 0 3px 5px -2px #6b513326, 0 1px 2px 0 #6b513326, inset 0 1px 1px #fffdf7, inset 0 -1px 1px #8b70501f;
+  }
+
+  .font-display {
+    font-family: var(--font-display);
+  }
+}
+
 /* Native <dialog> modal scroll containment (Modern Web Guidance) */
 dialog:modal {
   overscroll-behavior: contain;
@@ -71,7 +225,7 @@ dialog:modal {
 dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
-  background-color: rgb(28 34 36 / 0.24);
+  background-color: rgb(41 37 31 / 0.3);
   backdrop-filter: blur(4px);
   opacity: 0;
   transition:
@@ -154,11 +308,12 @@ dialog.kinetic-dialog[open] {
 }
 
 .mono-label {
-  font-family: var(--font-geist-mono), "Geist Mono", ui-monospace, monospace;
-  font-size: 13px;
-  line-height: normal;
-  letter-spacing: 0.02em;
-  color: var(--slate);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: 0.06em;
+  color: var(--paper-muted);
 }
 
 .tabular-nums {
@@ -171,26 +326,38 @@ dialog.kinetic-dialog[open] {
   overscroll-behavior: contain;
 }
 
-/* Clean Markdown typography matching KINETIC aesthetic */
+.no-scrollbar {
+  overflow-x: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Paper editorial typography matching Figma `02 / Chat & Analytics` (Lora headings + DM Sans body) */
 .zeo-prose {
-  font-size: 16px;
-  line-height: 1.68;
-  letter-spacing: -0.008em;
-  color: var(--graphite);
+  font-family: var(--font-ui);
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--paper-ink);
 }
 
 .zeo-prose h1,
 .zeo-prose h2,
 .zeo-prose h3 {
-  font-weight: 600;
-  letter-spacing: -0.025em;
-  color: var(--graphite);
+  font-family: var(--font-display);
+  font-weight: 500;
+  line-height: 1.14;
+  letter-spacing: -0.006em;
+  color: var(--paper-ink);
   margin-block: 1.25rem 0.5rem;
 }
 
-.zeo-prose h1 { font-size: 1.35rem; }
-.zeo-prose h2 { font-size: 1.18rem; }
-.zeo-prose h3 { font-size: 1.04rem; }
+.zeo-prose h1 { font-size: 30px; }
+.zeo-prose h2 { font-size: 24px; }
+.zeo-prose h3 { font-size: 20px; }
 
 .zeo-prose p + p,
 .zeo-prose p + ul,
@@ -234,7 +401,7 @@ dialog.kinetic-dialog[open] {
 
 .zeo-prose th,
 .zeo-prose td {
-  border-bottom: 1px solid rgb(200 202 199 / 0.65);
+  border-bottom: 1px solid rgb(216 203 185 / 0.78);
   padding: 0.55rem 0.75rem;
   text-align: left;
 }
@@ -252,11 +419,11 @@ dialog.kinetic-dialog[open] {
 
 .zeo-prose code:not(pre code) {
   font-family: var(--font-geist-mono), "Geist Mono", ui-monospace, monospace;
-  font-size: 0.86em;
-  background-color: var(--porcelain);
-  box-shadow: inset 0 0 0 1px rgb(200 202 199 / 0.55);
+  font-size: 0.85em;
+  background-color: var(--paper-raised);
+  box-shadow: inset 0 0 0 1px rgb(216 203 185 / 0.85);
   padding: 0.1rem 0.35rem;
-  border-radius: 5px;
+  border-radius: 6px;
 }
 
 .zeo-prose a {
@@ -282,8 +449,8 @@ dialog.kinetic-dialog[open] {
   line-height: 1.2;
   margin-block: 1rem;
   padding: 0.85rem 1.1rem;
-  background-color: var(--porcelain);
-  box-shadow: inset 0 0 0 1px rgb(200 202 199 / 0.55);
-  border-radius: 12px;
+  background-color: var(--paper-raised);
+  box-shadow: inset 0 0 0 1px rgb(216 203 185 / 0.85);
+  border-radius: 14px;
   overflow-x: auto;
 }

@@ -36,7 +36,7 @@ export default function EditorialPage() {
         <div className="mx-auto flex h-[104px] w-full max-w-[1440px] items-center justify-between px-6 lg:px-[56px]">
           <div className="flex items-center">
             <Link href="/" className="inline-flex items-center gap-[13px]" aria-label="ZEO Home">
-              <DirectionalMark height={29} tone="vermilion" />
+              <DirectionalMark height={29} tone="paper" />
               <ZeoWordmark height={46} />
             </Link>
 
@@ -94,7 +94,7 @@ export default function EditorialPage() {
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.42, delay: 0.05, ease: KINETIC_EASE }}
-            className="mt-[25px] font-sans text-[clamp(3.25rem,7vw,99px)] font-medium leading-[0.99] tracking-[-0.06em] text-[var(--graphite)]"
+            className="font-display mt-[25px] text-[clamp(3.25rem,7vw,96px)] font-medium leading-[1.01] tracking-[-0.02em] text-[var(--paper-ink)]"
           >
             Intelligence
             <br />
@@ -125,7 +125,7 @@ export default function EditorialPage() {
             animate={{ opacity: 1, scale: 1 }}
             transition={{ duration: 0.42, delay: 0.08, ease: KINETIC_EASE }}
           >
-            <DirectionalMark height={190} tone="vermilion" />
+            <DirectionalMark height={190} tone="paper" />
           </motion.div>
 
           <p className="mono-label mt-[122px]">RESUME</p>

@@ -661,39 +661,47 @@ function ChatPageInner({
         ? "Research notes"
         : "");
 
+  const firstCitedRevision = messages.find((m) => m.citations.length > 0)?.citations[0]?.revision;
+
   return (
-    <div className="flex h-dvh w-full overflow-hidden bg-[var(--titanium)]">
+    <div className="flex h-dvh w-full overflow-hidden bg-[var(--paper-surface)]">
       <FocusSidebar />
 
       <div className="flex min-w-0 flex-1 overflow-hidden">
-        <main className="relative flex min-w-0 flex-1 flex-col">
-          {/* Quiet minimal header */}
-          <header className="flex h-[58px] shrink-0 items-center justify-between border-b border-[var(--alloy)]/45 px-5 lg:px-8">
+        <main className="paper-tex [--paper-tex-opacity:0.39] relative flex min-w-0 flex-1 flex-col bg-[var(--paper-surface)]">
+          {/* Calm Paper editorial header */}
+          <header className="flex h-[64px] shrink-0 items-center justify-between gap-4 border-b border-[var(--paper-line)] px-5 lg:px-8">
             <div className="flex min-w-0 items-center gap-3">
               <button
                 type="button"
                 onClick={() => setMobileSidebarOpen(true)}
                 aria-label="Open navigation menu"
-                className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-[var(--graphite)] hover:bg-[var(--porcelain)] lg:hidden"
+                className="inline-flex size-9 shrink-0 items-center justify-center rounded-[8px] text-[var(--paper-ink)] hover:bg-[var(--paper-bg)]/80 lg:hidden"
               >
-                <Menu className="size-4" />
+                <Menu className="size-[17px]" strokeWidth={1.6} />
               </button>
               {sidebarCollapsed && (
                 <button
                   type="button"
                   onClick={toggleSidebar}
                   aria-label="Expand sidebar"
-                  className="hidden size-8 shrink-0 items-center justify-center rounded-md text-[var(--graphite)] hover:bg-[var(--porcelain)] lg:inline-flex"
+                  className="hidden size-9 shrink-0 items-center justify-center rounded-[8px] text-[var(--paper-ink)] hover:bg-[var(--paper-bg)]/80 lg:inline-flex"
                 >
-                  <PanelLeftOpen className="size-4" />
+                  <PanelLeftOpen className="size-[17px]" strokeWidth={1.6} />
                 </button>
               )}
               {conversationTitle && (
-                <h1 className="truncate font-sans text-[14px] font-medium tracking-[-0.015em] text-[var(--graphite)]/85">
+                <h1 className="font-display truncate text-[20px] font-medium leading-tight tracking-[-0.01em] text-[var(--paper-ink)] sm:text-[22px]">
                   {conversationTitle}
                 </h1>
               )}
             </div>
+
+            {firstCitedRevision !== undefined && (
+              <span className="mono-label hidden shrink-0 uppercase sm:inline">
+                VERIFIED · REV {firstCitedRevision}
+              </span>
+            )}
           </header>
 
           {/* Calm editorial message feed */}
@@ -722,33 +730,109 @@ function ChatPageInner({
                     }
                   >
                     {msg.role === "user" ? (
-                      <div className="max-w-[78%] rounded-[20px] bg-[var(--porcelain)] px-5 py-3 text-[15.5px] leading-[1.48] tracking-[-0.01em] text-[var(--graphite)] shadow-[0_1px_2px_rgba(28,34,36,0.03)]">
+                      <div className="paper-tex [--paper-tex-opacity:0.17] max-w-[78%] rounded-[22px] border border-[var(--paper-line)] bg-[var(--paper-raised)] px-5 py-3 font-sans text-[15px] leading-[1.48] text-[var(--paper-ink)] shadow-[var(--paper-shadow-pill-recent)]">
                         {msg.content}
                       </div>
                     ) : (
-                      <div className="w-full min-w-0">
-                        {statusNote && (
-                          <p className="mb-2 text-[12px] font-medium tracking-[0.01em] text-[var(--slate)]">
-                            {statusNote}
-                          </p>
-                        )}
-
-                        {msg.content ? (
-                          <MarkdownRenderer
-                            content={msg.content}
-                            citations={msg.citations}
-                            onSelectCitation={(c) => void handleOpenCitation(msg, c)}
-                          />
-                        ) : msg.status === "provisional" ? (
-                          <div className="py-1">
-                            <ProcessingIndicator autoCycle />
-                            {preparingSourceLabel && (
-                              <p className="mt-1.5 text-[12px] text-[var(--slate)]">
-                                {preparingSourceLabel}
+                      <div className="flex w-full min-w-0 flex-col gap-3">
+                        {(statusNote ||
+                          msg.content ||
+                          msg.status === "provisional" ||
+                          msg.warnings.length > 0) && (
+                          <div className="paper-tex [--paper-tex-opacity:0.10] w-full min-w-0 rounded-[24px] border border-[var(--paper-line)]/85 bg-[var(--paper-raised)] px-6 py-5 shadow-[inset_0_1px_0_#fffdf7,0_1px_2px_rgba(107,81,51,0.05),0_12px_28px_-16px_rgba(107,81,51,0.16)] sm:px-7 sm:py-6">
+                            {statusNote && (
+                              <p className="mb-3 inline-flex items-center rounded-full bg-[var(--paper-bg)]/80 px-2.5 py-0.5 font-sans text-[11px] font-medium tracking-[0.02em] text-[var(--paper-muted)]">
+                                {statusNote}
                               </p>
                             )}
+
+                            {msg.content ? (
+                              <MarkdownRenderer
+                                content={msg.content}
+                                citations={msg.citations}
+                                onSelectCitation={(c) => void handleOpenCitation(msg, c)}
+                              />
+                            ) : msg.status === "provisional" ? (
+                              <div className="py-1">
+                                <ProcessingIndicator autoCycle />
+                                {preparingSourceLabel && (
+                                  <p className="mt-1.5 text-[12px] text-[var(--paper-muted)]">
+                                    {preparingSourceLabel}
+                                  </p>
+                                )}
+                              </div>
+                            ) : null}
+
+                            {msg.warnings.length > 0 && (
+                              <div className="mt-3.5 grid gap-1 rounded-[12px] bg-[var(--paper-bg)]/55 px-3.5 py-2.5">
+                                {msg.warnings.map((w, idx) => (
+                                  <p
+                                    key={idx}
+                                    className="text-[12.5px] leading-[1.5] text-[var(--paper-muted)]"
+                                  >
+                                    {w.message}
+                                  </p>
+                                ))}
+                              </div>
+                            )}
+
+                            {/* Calm Apple-inspired footer action strip inside the reply card */}
+                            {msg.status !== "provisional" &&
+                              (msg.content.trim().length > 0 ||
+                                (hasPrecedingUser && !isStreaming) ||
+                                msg.citations.length > 0) && (
+                                <div className="mt-5 flex flex-wrap items-center gap-1.5 border-t border-[var(--paper-line)]/55 pt-3.5">
+                                  {msg.content.trim().length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleCopyResponse(msg)}
+                                      aria-label={isCopied ? "Response copied" : "Copy response"}
+                                      title={isCopied ? "Copied" : "Copy"}
+                                      className="inline-flex h-[30px] items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium text-[var(--paper-muted)] transition-colors duration-150 hover:bg-[var(--paper-bg)] hover:text-[var(--paper-ink)] active:scale-[0.97]"
+                                    >
+                                      {isCopied ? (
+                                        <Check className="size-3.5" aria-hidden="true" />
+                                      ) : (
+                                        <Copy className="size-3.5" aria-hidden="true" />
+                                      )}
+                                      <span>{isCopied ? "Copied" : "Copy"}</span>
+                                    </button>
+                                  )}
+
+                                  {hasPrecedingUser && !isStreaming && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleRetryResponse(msgIndex, msg)}
+                                      aria-label="Retry response"
+                                      title="Retry"
+                                      className="inline-flex h-[30px] items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium text-[var(--paper-muted)] transition-colors duration-150 hover:bg-[var(--paper-bg)] hover:text-[var(--paper-ink)] active:scale-[0.97]"
+                                    >
+                                      <RotateCcw className="size-3.5" aria-hidden="true" />
+                                      <span>Retry</span>
+                                    </button>
+                                  )}
+
+                                  {msg.citations.length > 0 && (
+                                    <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                                      {msg.citations.map((c) => (
+                                        <button
+                                          key={c.ref}
+                                          type="button"
+                                          onClick={() => void handleOpenCitation(msg, c)}
+                                          className="group inline-flex h-[28px] items-center gap-1.5 rounded-full border border-[var(--paper-line)]/85 bg-[var(--paper-surface)]/80 px-3 font-sans text-[11.5px] text-[var(--paper-muted)] transition-colors duration-150 hover:border-[var(--paper-ink)] hover:bg-[var(--paper-ink)] hover:text-[var(--paper-raised)]"
+                                        >
+                                          <span className="font-semibold text-[var(--paper-accent)] transition-colors group-hover:text-[var(--paper-raised)]">
+                                            {c.ref}
+                                          </span>
+                                          <span>{c.label}</span>
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
                           </div>
-                        ) : null}
+                        )}
 
                         {(msg.formulaWarnings ?? []).map((fw) => (
                           <FormulaWarningCard
@@ -797,91 +881,24 @@ function ChatPageInner({
                             .map((table) => <ResultTable key={table.result_id} table={table} />)}
                         {!msg.compositeDashboard &&
                           msg.charts.map((chartItem) => {
-                          const matchingTable = msg.tables.find(
-                            (t) => t.result_id === chartItem.result_id
-                          );
-                          if (!matchingTable) return null;
-                          return (
-                            <div
-                              key={chartItem.result_id}
-                              className="mt-5 rounded-[16px] bg-[var(--porcelain)] p-4 shadow-[0_1px_2px_rgba(28,34,36,0.03)] ring-1 ring-[var(--alloy)]/40"
-                            >
-                              <KineticChart spec={chartItem.spec} table={matchingTable} />
-                            </div>
-                          );
-                        })}
+                            const matchingTable = msg.tables.find(
+                              (t) => t.result_id === chartItem.result_id
+                            );
+                            if (!matchingTable) return null;
+                            return (
+                              <KineticChart
+                                key={chartItem.result_id}
+                                spec={chartItem.spec}
+                                table={matchingTable}
+                              />
+                            );
+                          })}
 
                         {msg.mermaid && (
-                          <div className="mt-5 rounded-[16px] bg-[var(--porcelain)] p-4 shadow-[0_1px_2px_rgba(28,34,36,0.03)] ring-1 ring-[var(--alloy)]/40">
-                            <MermaidDiagram
-                              definition={msg.mermaid}
-                              caption="Analytics execution pipeline"
-                            />
-                          </div>
-                        )}
-
-                        {msg.warnings.length > 0 && (
-                          <div className="mt-3 grid gap-1">
-                            {msg.warnings.map((w, idx) => (
-                              <p
-                                key={idx}
-                                className="text-[13px] leading-[1.5] text-[var(--slate)]"
-                              >
-                                {w.message}
-                              </p>
-                            ))}
-                          </div>
-                        )}
-
-                        {/* Quiet action bar: Copy, Retry, and inline Sources */}
-                        {msg.status !== "provisional" && (
-                          <div className="mt-3.5 flex flex-wrap items-center gap-1">
-                            {msg.content.trim().length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => void handleCopyResponse(msg)}
-                                aria-label={isCopied ? "Response copied" : "Copy response"}
-                                title={isCopied ? "Copied" : "Copy"}
-                                className="inline-flex h-[28px] items-center gap-1.5 rounded-[7px] px-2 text-[12px] font-medium text-[var(--slate)] transition-colors duration-150 hover:bg-[var(--porcelain)] hover:text-[var(--graphite)]"
-                              >
-                                {isCopied ? (
-                                  <Check className="size-3.5" aria-hidden="true" />
-                                ) : (
-                                  <Copy className="size-3.5" aria-hidden="true" />
-                                )}
-                                <span>{isCopied ? "Copied" : "Copy"}</span>
-                              </button>
-                            )}
-
-                            {hasPrecedingUser && !isStreaming && (
-                              <button
-                                type="button"
-                                onClick={() => void handleRetryResponse(msgIndex, msg)}
-                                aria-label="Retry response"
-                                title="Retry"
-                                className="inline-flex h-[28px] items-center gap-1.5 rounded-[7px] px-2 text-[12px] font-medium text-[var(--slate)] transition-colors duration-150 hover:bg-[var(--porcelain)] hover:text-[var(--graphite)]"
-                              >
-                                <RotateCcw className="size-3.5" aria-hidden="true" />
-                                <span>Retry</span>
-                              </button>
-                            )}
-
-                            {msg.citations.length > 0 && (
-                              <div className="ml-1 flex flex-wrap items-center gap-1.5">
-                                {msg.citations.map((c) => (
-                                  <button
-                                    key={c.ref}
-                                    type="button"
-                                    onClick={() => void handleOpenCitation(msg, c)}
-                                    className="inline-flex h-[26px] items-center gap-1.5 rounded-full bg-[var(--porcelain)] px-2.5 font-mono text-[11px] text-[var(--graphite)] ring-1 ring-[var(--alloy)]/55 transition-colors duration-150 hover:bg-[var(--graphite)] hover:text-[var(--porcelain)] hover:ring-[var(--graphite)]"
-                                  >
-                                    <span className="font-medium">{c.ref}</span>
-                                    <span className="opacity-70">{c.label}</span>
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                          </div>
+                          <MermaidDiagram
+                            definition={msg.mermaid}
+                            caption="Analytics execution pipeline"
+                          />
                         )}
                       </div>
                     )}
@@ -899,10 +916,10 @@ function ChatPageInner({
           </div>
 
           {/* Persistent composer with translucent top fade */}
-          <footer className="relative shrink-0 px-4 pb-5 pt-2 sm:px-8">
+          <footer className="relative shrink-0 px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-2 sm:px-8">
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 -top-8 h-8 bg-gradient-to-t from-[var(--titanium)] to-transparent"
+              className="pointer-events-none absolute inset-x-0 -top-8 h-8 bg-gradient-to-t from-[var(--paper-surface)] to-transparent"
             />
             {isLiveThread &&
               activeSourceIds.length > 0 &&
@@ -925,14 +942,14 @@ function ChatPageInner({
                 );
               })()}
             {isLiveThread && activeSourceIds.length > 0 && (
-              <div className="relative mx-auto mb-2 flex max-w-[740px] gap-2 overflow-x-auto" aria-label="Selected files">
+              <div className="relative mx-auto mb-2 flex max-w-[750px] gap-2 overflow-x-auto" aria-label="Selected files">
                 {activeSourceIds.map((sourceId, index) => {
                   const name = activeFiles[index]?.data?.display_name ?? `File ${index + 1}`;
                   return (
                     <button
                       key={sourceId}
                       type="button"
-                      className="max-w-[240px] shrink-0 truncate rounded-full border border-[var(--alloy)] px-3 py-1 text-xs"
+                      className="max-w-[240px] shrink-0 truncate rounded-full border border-[var(--paper-line)] bg-[var(--paper-raised)] px-3 py-1 text-xs text-[var(--paper-ink)] transition-colors hover:bg-[var(--paper-bg)]"
                       disabled={isStreaming || uploadDoc.isPending}
                       aria-label={`Detach ${name}`}
                       onClick={() => updateSources(activeSourceIds.filter((item) => item !== sourceId))}
@@ -943,8 +960,9 @@ function ChatPageInner({
                 })}
               </div>
             )}
-            <div className="mx-auto flex w-full max-w-[740px] justify-center">
+            <div className="mx-auto flex w-full max-w-[750px] justify-center">
               <KineticComposer
+                variant="chat"
                 forcedState={isStreaming ? "processing" : undefined}
                 onSend={(payload) => void handleSend(payload)}
                 onStop={handleStop}
@@ -997,7 +1015,7 @@ export default function ChatPage({ params }: { params: Promise<{ id: string }> }
   return (
     <Suspense
       fallback={
-        <div className="flex h-dvh w-full items-center justify-center bg-[var(--titanium)]">
+        <div className="flex h-dvh w-full items-center justify-center bg-[var(--paper-surface)]">
           <ProcessingIndicator phase="perception" />
         </div>
       }
