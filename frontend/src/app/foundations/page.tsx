@@ -107,7 +107,7 @@ export default function FoundationsPage() {
               <DirectionalMark height={24} tone="terracotta" />
             </div>
             <p className="mono-label mt-14 whitespace-pre">
-              {"SPLIT Z    /    #83827E + #000000    /    24 PX MIN"}
+              {"SPLIT Z    /    #83827E    /    24 PX MIN"}
             </p>
           </div>
         </div>
