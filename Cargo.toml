@@ -56,5 +56,5 @@ tower-http = { version = "0.6", features = ["limit", "request-id", "set-header",
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 uuid = { version = "1", features = ["serde", "v4"] }
-validator = { version = "0.20", features = ["derive"] }
+validator = { version = "0.21", features = ["derive"] }
 zip = { version = "9.10", default-features = false, features = ["deflate"] }
