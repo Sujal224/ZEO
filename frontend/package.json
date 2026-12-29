@@ -15,14 +15,14 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
-    "@tanstack/react-query": "^5.108.8",
+    "@tanstack/react-query": "^5.108.10",
     "echarts": "^6.1.0",
     "firebase": "^13.5.1",
     "firebase-admin": "^14.7.0",
     "geist": "^1.10.0",
     "gsap": "^3.15.1",
-    "katex": "^0.19.1",
-    "lucide-react": "^1.94.0",
+    "katex": "^0.19.2",
+    "lucide-react": "^1.96.0",
     "mermaid": "^13.0.0",
     "motion": "^15.0.3",
     "next": "^16.5.3",
@@ -32,9 +32,9 @@
     "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
-    "shiki": "^4.6.1",
+    "shiki": "^4.8.2",
     "zod": "^4.6.7",
-    "zustand": "^5.1.0"
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.3.7",
@@ -45,7 +45,7 @@
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.1",
+    "@vitejs/plugin-react": "^6.4.0",
     "eslint": "^10.17.0",
     "eslint-config-next": "^16.5.3",
     "jsdom": "^31.3.0",
