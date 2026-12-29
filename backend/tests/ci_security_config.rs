@@ -362,25 +362,38 @@ fn validate_dependabot(raw_yaml: &str) -> Result<(), String> {
 fn validate_coderabbit(raw_yaml: &str) -> Result<(), String> {
     let mut path: Vec<(usize, String)> = Vec::new();
     let mut auto_review_enabled: Option<String> = None;
+    let mut auto_incremental_review: Option<String> = None;
+    let mut ignore_dependabot = false;
     let mut request_changes_workflow: Option<String> = None;
 
     for raw_line in raw_yaml.lines() {
         let clean = strip_yaml_comment(raw_line);
-        if clean.trim().is_empty() {
+        let trimmed = clean.trim();
+        if trimmed.is_empty() {
             continue;
         }
-        let Some((line_indent, is_seq_item, key, value)) = parse_yaml_kv(clean) else {
-            continue;
-        };
-        if is_seq_item {
-            continue;
-        }
+        let line_indent = indent_of(clean);
         while let Some((p_indent, _)) = path.last() {
             if line_indent <= *p_indent {
                 path.pop();
             } else {
                 break;
             }
+        }
+        if let Some(item) = trimmed.strip_prefix("- ") {
+            let keys: Vec<&str> = path.iter().map(|(_, k)| k.as_str()).collect();
+            if keys == ["reviews", "auto_review", "ignore_usernames"]
+                && unquote_yaml_scalar(item) == "dependabot[bot]"
+            {
+                ignore_dependabot = true;
+            }
+            continue;
+        }
+        let Some((_, is_seq_item, key, value)) = parse_yaml_kv(clean) else {
+            continue;
+        };
+        if is_seq_item {
+            continue;
         }
         if value.is_empty() {
             path.push((line_indent, key.to_owned()));
@@ -390,6 +403,8 @@ fn validate_coderabbit(raw_yaml: &str) -> Result<(), String> {
         let val = unquote_yaml_scalar(value);
         if keys == ["reviews", "auto_review"] && key == "enabled" {
             auto_review_enabled = Some(val.to_owned());
+        } else if keys == ["reviews", "auto_review"] && key == "auto_incremental_review" {
+            auto_incremental_review = Some(val.to_owned());
         } else if keys == ["reviews"] && key == "request_changes_workflow" {
             request_changes_workflow = Some(val.to_owned());
         }
@@ -397,6 +412,17 @@ fn validate_coderabbit(raw_yaml: &str) -> Result<(), String> {
 
     if auto_review_enabled.as_deref() != Some("true") {
         return Err("coderabbit reviews.auto_review.enabled must be true".to_owned());
+    }
+    if auto_incremental_review.as_deref() != Some("false") {
+        return Err(
+            "coderabbit reviews.auto_review.auto_incremental_review must be false".to_owned(),
+        );
+    }
+    if !ignore_dependabot {
+        return Err(
+            "coderabbit reviews.auto_review.ignore_usernames must include dependabot[bot]"
+                .to_owned(),
+        );
     }
     if request_changes_workflow.as_deref() != Some("false") {
         return Err("coderabbit reviews.request_changes_workflow must be false".to_owned());
