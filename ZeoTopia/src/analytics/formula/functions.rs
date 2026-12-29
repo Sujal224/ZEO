@@ -542,7 +542,7 @@ impl EvalContext<'_> {
     }
 
     fn eval_sumifs(&self, args: &[FormulaExpression]) -> Result<EvalValue, EvalError> {
-        if args.len() < 3 || (args.len() - 1) % 2 != 0 {
+        if args.len() < 3 || !(args.len() - 1).is_multiple_of(2) {
             return Err(EvalError::Eval(
                 "SUMIFS requires sum_range + criteria pairs".to_owned(),
             ));
@@ -583,7 +583,7 @@ impl EvalContext<'_> {
     }
 
     fn eval_countifs(&self, args: &[FormulaExpression]) -> Result<EvalValue, EvalError> {
-        if args.len() < 2 || args.len() % 2 != 0 {
+        if args.len() < 2 || !args.len().is_multiple_of(2) {
             return Err(EvalError::Eval(
                 "COUNTIFS requires criteria pairs".to_owned(),
             ));

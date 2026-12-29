@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
 
 use quick_xml::Reader;
+use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
 use zip::ZipArchive;
 
@@ -42,6 +43,11 @@ pub(crate) fn inspect_xlsx_package(
         ZipArchive::new(Cursor::new(bytes)).map_err(|_| AnalyticsError::MalformedSpreadsheet {
             reason: "failed to open XLSX archive".to_owned(),
         })?;
+    archive
+        .validate_header_consistency()
+        .map_err(|_| AnalyticsError::MalformedSpreadsheet {
+            reason: "XLSX archive headers are inconsistent".to_owned(),
+        })?;
 
     for idx in 0..archive.len() {
         let entry = archive
@@ -49,7 +55,12 @@ pub(crate) fn inspect_xlsx_package(
             .map_err(|_| AnalyticsError::MalformedSpreadsheet {
                 reason: "failed reading XLSX archive entry".to_owned(),
             })?;
-        let normalized = entry.name().replace('\\', "/").to_ascii_lowercase();
+        let entry_name = entry
+            .name()
+            .map_err(|_| AnalyticsError::MalformedSpreadsheet {
+                reason: "XLSX archive entry name is not valid UTF-8".to_owned(),
+            })?;
+        let normalized = entry_name.replace('\\', "/").to_ascii_lowercase();
         if normalized == "xl/vbaproject.bin"
             || normalized.ends_with("/vbaproject.bin")
             || normalized.starts_with("xl/externallinks/")
@@ -159,16 +170,16 @@ fn parse_workbook_xml(xml: &[u8]) -> Result<(bool, u32, Vec<String>), AnalyticsE
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
                 match local_name(e.name().as_ref()) {
-                    b"workbookPr" => {
-                        if let Some(val) = attr_value(e, b"date1904")? {
+                    "workbookPr" => {
+                        if let Some(val) = attr_value(e, "date1904")? {
                             is_1904 = is_xml_truthy(&val);
                         }
                     }
-                    b"sheet" => {
-                        let state = attr_value(e, b"state")?;
+                    "sheet" => {
+                        let state = attr_value(e, "state")?;
                         if matches!(state.as_deref(), Some("hidden" | "veryHidden")) {
                             hidden_sheet_count = hidden_sheet_count.saturating_add(1);
-                        } else if let Some(rel_id) = attr_value_local(e, b"id")? {
+                        } else if let Some(rel_id) = attr_value_local(e, "id")? {
                             visible_rel_ids.push(rel_id);
                         }
                     }
@@ -209,12 +220,12 @@ fn parse_workbook_rels(xml: &[u8]) -> Result<BTreeMap<String, String>, Analytics
         }
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
-                if local_name(e.name().as_ref()) == b"Relationship"
+                if local_name(e.name().as_ref()) == "Relationship"
                     && let (Some(id), Some(target)) =
-                        (attr_value(e, b"Id")?, attr_value(e, b"Target")?)
+                        (attr_value(e, "Id")?, attr_value(e, "Target")?)
                 {
-                    let rel_type = attr_value(e, b"Type")?.unwrap_or_default();
-                    let target_mode = attr_value(e, b"TargetMode")?.unwrap_or_default();
+                    let rel_type = attr_value(e, "Type")?.unwrap_or_default();
+                    let target_mode = attr_value(e, "TargetMode")?.unwrap_or_default();
                     if target_mode.eq_ignore_ascii_case("external") {
                         return Err(AnalyticsError::MalformedSpreadsheet {
                             reason: "external workbook relationships are not supported".to_owned(),
@@ -259,23 +270,23 @@ fn inspect_visible_worksheet_xml(xml: &[u8], max_events: usize) -> Result<(), An
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
                 match local_name(e.name().as_ref()) {
-                    b"row" => {
-                        if attr_value(e, b"hidden")?.is_some_and(|v| is_xml_truthy(&v)) {
+                    "row" => {
+                        if attr_value(e, "hidden")?.is_some_and(|v| is_xml_truthy(&v)) {
                             return Err(AnalyticsError::AmbiguousSchema {
                                 reason: "hidden rows in visible worksheets are not supported"
                                     .to_owned(),
                             });
                         }
                     }
-                    b"col" => {
-                        if attr_value(e, b"hidden")?.is_some_and(|v| is_xml_truthy(&v)) {
+                    "col" => {
+                        if attr_value(e, "hidden")?.is_some_and(|v| is_xml_truthy(&v)) {
                             return Err(AnalyticsError::AmbiguousSchema {
                                 reason: "hidden columns in visible worksheets are not supported"
                                     .to_owned(),
                             });
                         }
                     }
-                    b"mergeCell" => {
+                    "mergeCell" => {
                         return Err(AnalyticsError::AmbiguousSchema {
                             reason: "merged cells in visible worksheets are not supported"
                                 .to_owned(),
@@ -313,18 +324,18 @@ fn normalize_ooxml_target(raw: &str) -> String {
     }
 }
 
-fn local_name(raw: &[u8]) -> &[u8] {
-    raw.rsplit(|b| *b == b':').next().unwrap_or(raw)
+fn local_name(raw: &str) -> &str {
+    raw.rsplit(':').next().unwrap_or(raw)
 }
 
-fn attr_value(elem: &BytesStart<'_>, exact_key: &[u8]) -> Result<Option<String>, AnalyticsError> {
+fn attr_value(elem: &BytesStart<'_>, exact_key: &str) -> Result<Option<String>, AnalyticsError> {
     for attr in elem.attributes() {
         let attr = attr.map_err(|_| AnalyticsError::MalformedSpreadsheet {
             reason: "malformed XML attribute in XLSX".to_owned(),
         })?;
         if attr.key.as_ref() == exact_key {
             let val = attr
-                .unescape_value()
+                .normalized_value(XmlVersion::Implicit1_0)
                 .map_err(|_| AnalyticsError::MalformedSpreadsheet {
                     reason: "invalid XML attribute escaping in XLSX".to_owned(),
                 })?;
@@ -336,7 +347,7 @@ fn attr_value(elem: &BytesStart<'_>, exact_key: &[u8]) -> Result<Option<String>,
 
 fn attr_value_local(
     elem: &BytesStart<'_>,
-    expected_local: &[u8],
+    expected_local: &str,
 ) -> Result<Option<String>, AnalyticsError> {
     for attr in elem.attributes() {
         let attr = attr.map_err(|_| AnalyticsError::MalformedSpreadsheet {
@@ -344,7 +355,7 @@ fn attr_value_local(
         })?;
         if local_name(attr.key.as_ref()) == expected_local {
             let val = attr
-                .unescape_value()
+                .normalized_value(XmlVersion::Implicit1_0)
                 .map_err(|_| AnalyticsError::MalformedSpreadsheet {
                     reason: "invalid XML attribute escaping in XLSX".to_owned(),
                 })?;

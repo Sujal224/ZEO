@@ -277,7 +277,7 @@ fn run_guarded_sqlite(
     max_compound: usize,
     cancel: CancellationToken,
 ) -> Result<RawSqlResult, AnalyticsError> {
-    let conn = Connection::open_with_flags(
+    let mut conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
@@ -347,7 +347,10 @@ fn run_guarded_sqlite(
         }
         // Deny PRAGMA, ATTACH, DETACH, DDL, DML, transactions, RECURSIVE, vtables, etc.
         _ => Authorization::Deny,
-    }));
+    }))
+    .map_err(|_| AnalyticsError::ExecutionFailed {
+        reason: "failed to install SQLite authorizer".to_owned(),
+    })?;
 
     // Boundary 5: VM progress handler enforcing wall-clock timeout and cooperative cancellation.
     let deadline = Instant::now() + timeout;
@@ -355,14 +358,17 @@ fn run_guarded_sqlite(
     conn.progress_handler(
         1_000,
         Some(move || cancel_cb.is_cancelled() || Instant::now() >= deadline),
-    );
+    )
+    .map_err(|_| AnalyticsError::ExecutionFailed {
+        reason: "failed to install SQLite progress handler".to_owned(),
+    })?;
 
     // Boundary 6: Single-statement `prepare` (`sqlite3_prepare_v2`), never batch execution.
     let mut stmt = conn
         .prepare(sql)
         .map_err(|err| map_sqlite_error(err, &cancel))?;
 
-    let column_names: Vec<String> = stmt.column_names().into_iter().map(str::to_owned).collect();
+    let column_names: Vec<String> = stmt.column_names().map(str::to_owned).collect();
     let col_count = column_names.len();
     let limit_usize = usize::try_from(row_limit).unwrap_or(20);
 
@@ -396,8 +402,8 @@ fn run_guarded_sqlite(
 
     drop(rows_iter);
     drop(stmt);
-    conn.progress_handler(0, None::<fn() -> bool>);
-    conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+    let _ = conn.progress_handler(0, None::<fn() -> bool>);
+    let _ = conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
 
     Ok(RawSqlResult {
         column_names,

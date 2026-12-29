@@ -1,5 +1,6 @@
 # Supply-chain and security checks run automatically on pull requests and pushes to main.
 # Defaults to read-only GITHUB_TOKEN permissions; no production secrets are exposed to PR jobs.
+# All third-party GitHub Actions are pinned to immutable 40-char commit SHAs (AstraCyber Phase 10).
 
 name: Security & Quality Checks
 
@@ -23,15 +24,15 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
 
       - name: Cache Cargo registry and build
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry
@@ -54,15 +55,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 10
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: pnpm
@@ -80,24 +81,50 @@ jobs:
         working-directory: frontend
         run: pnpm lint
 
+      - name: Build frontend production bundle
+        working-directory: frontend
+        run: pnpm build
+
+  supply_chain:
+    name: Supply-chain dependency check (cargo-deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Check Cargo dependencies, advisories, and licenses
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          arguments: --locked
+          manifest-path: Cargo.toml
+
   secret_and_container_guard:
     name: Secret leak & container policy checks
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Block committed env files or private keys
         run: |
-          if git ls-files | grep -E '(^|/)\.env($|\.local$)'; then
+          if git ls-files | grep -E '(^|/)\.env($|\.)' | grep -vE '\.env\.example$'; then
             echo "ERROR: real .env file is tracked in git"
             exit 1
           fi
-          if git grep -nE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' -- ':!*.rs' ':!*.md' ':!*.yaml'; then
+          if git grep -nE -- '-----BEGIN (RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY( BLOCK)?'; then
             echo "ERROR: private key material detected in tracked file"
             exit 1
           fi
+
+      - name: Verify repository governance files exist
+        run: |
+          test -s .github/CODEOWNERS
+          test -s .github/pull_request_template.md
+          test -s .github/dependabot.yml
+          test -s .coderabbit.yaml
+          test -s .github/deep-review-checklist.md
 
       - name: Validate Compose syntax
         run: docker compose -f infra/compose.yaml config -q

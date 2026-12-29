@@ -210,8 +210,8 @@ pub(crate) fn evaluate_workbook_formulas(
 
         // Propagate blocked/consent dependencies transitively!
         let deps = formula_deps.get(&coord);
-        if let Some(dset) = deps {
-            if let Some(blocked_dep) = dset.iter().find_map(|d| {
+        if let Some(dset) = deps
+            && let Some(blocked_dep) = dset.iter().find_map(|d| {
                 cell_status
                     .get(d)
                     .copied()
@@ -225,11 +225,11 @@ pub(crate) fn evaluate_workbook_formulas(
                                 .unwrap_or("FORMULA_BLOCKED_EVAL_ERROR"),
                         )
                     })
-            }) {
-                cell_status.insert(coord, blocked_dep.0);
-                cell_warning.insert(coord, blocked_dep.1);
-                continue;
-            }
+            })
+        {
+            cell_status.insert(coord, blocked_dep.0);
+            cell_warning.insert(coord, blocked_dep.1);
+            continue;
         }
 
         let Some(ast) = parsed_asts.get(&coord) else {
