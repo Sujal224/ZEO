@@ -13,6 +13,7 @@ const DEPENDABOT: &str = include_str!("../../.github/dependabot.yml");
 const CODERABBIT: &str = include_str!("../../.coderabbit.yaml");
 const DEEP_REVIEW_CHECKLIST: &str = include_str!("../../.github/deep-review-checklist.md");
 const MIGRATION_CHECKSUMS: &str = include_str!("../../.github/migration-checksums.sha256");
+const START_TUNNEL_SCRIPT: &str = include_str!("../../infra/scripts/start-tunnel-stack.ps1");
 
 const FROZEN_MIGRATIONS: [(&str, &str, &[u8]); 6] = [
     (
@@ -611,4 +612,11 @@ fn frozen_migrations_0001_through_0006_match_committed_sha256_hashes() {
             ".github/migration-checksums.sha256 hash mismatch for '{path}'"
         );
     }
+}
+
+#[test]
+fn tunnel_start_script_refuses_to_start_when_dev_insecure_is_set() {
+    assert!(START_TUNNEL_SCRIPT.contains("$env:ZEO_DEV_INSECURE"));
+    assert!(START_TUNNEL_SCRIPT.contains("$k -eq \"ZEO_DEV_INSECURE\""));
+    assert!(START_TUNNEL_SCRIPT.contains("Refusing to start tunnel stack"));
 }

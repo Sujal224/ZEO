@@ -216,15 +216,23 @@ impl EnginePort for SlowCancelEngine {
 }
 
 fn config_with(pairs: &[(&str, &str)]) -> Result<AppConfig, zeo_backend::ConfigError> {
-    let map: HashMap<String, String> = pairs
+    let mut map: HashMap<String, String> = pairs
         .iter()
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect();
+    map.entry("ZEO_ALLOWED_OWNER_SUBJECT".to_owned())
+        .or_insert_with(|| "test|owner".to_owned());
     AppConfig::from_lookup(|key| map.get(key).cloned())
 }
 
-fn sign_edge(secret: &str, subject: &str, display_name: &str, ts: u64) -> String {
-    let canonical = format!("{subject}:{display_name}:{ts}");
+fn sign_edge(
+    secret: &str,
+    subject: &str,
+    display_name: &str,
+    ts: u64,
+    assertion_id: &str,
+) -> String {
+    let canonical = format!("v2:{subject}:{display_name}:{ts}:{assertion_id}");
     let Ok(mut mac) = HmacSha256::new_from_slice(secret.as_bytes()) else {
         return String::new();
     };
@@ -332,7 +340,8 @@ async fn edge_session_establish_and_logout_enforce_hmac_csrf_and_origin()
                     json!({
                         "subject": "oidc|alice",
                         "display_name": "Alice",
-                        "timestamp": current_unix_secs()
+                        "timestamp": current_unix_secs(),
+                        "assertion_id": "asrt-disabled-001"
                     })
                     .to_string(),
                 ))?,
@@ -370,7 +379,7 @@ async fn edge_session_establish_and_logout_enforce_hmac_csrf_and_origin()
                 .header("content-type", "application/json")
                 .header(EDGE_SIGNATURE_HEADER, "deadbeef")
                 .body(Body::from(
-                    json!({"subject":"oidc|alice","display_name":"Alice","timestamp":now_ts})
+                    json!({"subject":"oidc|alice","display_name":"Alice","timestamp":now_ts,"assertion_id":"asrt-bad-sig-001"})
                         .to_string(),
                 ))?,
         )
@@ -378,7 +387,7 @@ async fn edge_session_establish_and_logout_enforce_hmac_csrf_and_origin()
     assert_eq!(bad_sig_resp.status(), StatusCode::UNAUTHORIZED);
 
     // Non-allowlisted subject -> 401 even with valid HMAC
-    let bob_sig = sign_edge(secret, "oidc|bob", "Bob", now_ts);
+    let bob_sig = sign_edge(secret, "oidc|bob", "Bob", now_ts, "asrt-bob-001");
     let bob_resp = app
         .clone()
         .oneshot(
@@ -388,7 +397,7 @@ async fn edge_session_establish_and_logout_enforce_hmac_csrf_and_origin()
                 .header("content-type", "application/json")
                 .header(EDGE_SIGNATURE_HEADER, bob_sig)
                 .body(Body::from(
-                    json!({"subject":"oidc|bob","display_name":"Bob","timestamp":now_ts})
+                    json!({"subject":"oidc|bob","display_name":"Bob","timestamp":now_ts,"assertion_id":"asrt-bob-001"})
                         .to_string(),
                 ))?,
         )
@@ -397,7 +406,7 @@ async fn edge_session_establish_and_logout_enforce_hmac_csrf_and_origin()
 
     // Stale timestamp -> 401
     let stale_ts = now_ts.saturating_sub(300);
-    let stale_sig = sign_edge(secret, "oidc|alice", "Alice", stale_ts);
+    let stale_sig = sign_edge(secret, "oidc|alice", "Alice", stale_ts, "asrt-stale-001");
     let stale_resp = app
         .clone()
         .oneshot(
@@ -407,7 +416,7 @@ async fn edge_session_establish_and_logout_enforce_hmac_csrf_and_origin()
                 .header("content-type", "application/json")
                 .header(EDGE_SIGNATURE_HEADER, stale_sig)
                 .body(Body::from(
-                    json!({"subject":"oidc|alice","display_name":"Alice","timestamp":stale_ts})
+                    json!({"subject":"oidc|alice","display_name":"Alice","timestamp":stale_ts,"assertion_id":"asrt-stale-001"})
                         .to_string(),
                 ))?,
         )
@@ -415,7 +424,7 @@ async fn edge_session_establish_and_logout_enforce_hmac_csrf_and_origin()
     assert_eq!(stale_resp.status(), StatusCode::UNAUTHORIZED);
 
     // Valid assertion -> 201 + Secure HttpOnly SameSite=Lax cookie
-    let sig = sign_edge(secret, "oidc|alice", "Alice", now_ts);
+    let sig = sign_edge(secret, "oidc|alice", "Alice", now_ts, "asrt-alice-001");
     let ok_resp = app
         .clone()
         .oneshot(
@@ -425,7 +434,7 @@ async fn edge_session_establish_and_logout_enforce_hmac_csrf_and_origin()
                 .header("content-type", "application/json")
                 .header(EDGE_SIGNATURE_HEADER, sig)
                 .body(Body::from(
-                    json!({"subject":"oidc|alice","display_name":"Alice","timestamp":now_ts})
+                    json!({"subject":"oidc|alice","display_name":"Alice","timestamp":now_ts,"assertion_id":"asrt-alice-001"})
                         .to_string(),
                 ))?,
         )

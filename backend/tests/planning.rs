@@ -100,10 +100,12 @@ impl SchemaOnlyPlannerPort for MockSchemaPlanner {
 }
 
 fn config_with(pairs: &[(&str, &str)]) -> Result<AppConfig, zeo_backend::ConfigError> {
-    let map: HashMap<String, String> = pairs
+    let mut map: HashMap<String, String> = pairs
         .iter()
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect();
+    map.entry("ZEO_ALLOWED_OWNER_SUBJECT".to_owned())
+        .or_insert_with(|| "test|owner".to_owned());
     AppConfig::from_lookup(|key| map.get(key).cloned())
 }
 

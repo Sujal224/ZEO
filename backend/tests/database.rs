@@ -114,6 +114,7 @@ fn test_config() -> Result<AppConfig, zeo_backend::ConfigError> {
         ("ZEO_ENV", "test"),
         ("ZEO_BIND_HOST", "127.0.0.1"),
         ("ZEO_BIND_PORT", "8080"),
+        ("ZEO_ALLOWED_OWNER_SUBJECT", "test|owner"),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
