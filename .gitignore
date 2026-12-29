@@ -22,5 +22,6 @@ Thumbs.db
 Agent.md
 ExcelIntelligence.md
 
-# Local frontend tests (kept local only)
-frontend/tests/
+# Local frontend test outputs (keep test sources tracked)
+frontend/test-results/
+frontend/playwright-report/
