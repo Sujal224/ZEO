@@ -101,6 +101,9 @@ pub async fn establish_session(
     let Some(db) = state.db.as_ref() else {
         return Err(AppError::DependencyUnavailable { request_id });
     };
+    if state.config.edge_assertion_secret.is_none() {
+        return Err(AppError::DependencyUnavailable { request_id });
+    }
 
     if payload.subject.trim().is_empty()
         || payload.display_name.trim().is_empty()
@@ -121,45 +124,52 @@ pub async fn establish_session(
         return Err(AppError::RateLimited { request_id });
     }
 
+    let Some(assertion_id) = payload
+        .assertion_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(AppError::AuthRequired { request_id });
+    };
+
     verify_edge_assertion(
         &state.config,
         &headers,
         &payload.subject,
         &payload.display_name,
         payload.timestamp,
-        payload.assertion_id.as_deref(),
+        assertion_id,
         &request_id,
     )?;
 
-    if let Some(assertion_id) = payload.assertion_id.as_deref() {
-        let now_iso = utc_now_iso8601();
-        let expires_at = utc_offset_iso8601(180);
-        let fresh = auth_repo::consume_edge_assertion(
+    let now_iso = utc_now_iso8601();
+    let expires_at = utc_offset_iso8601(180);
+    let fresh = auth_repo::consume_edge_assertion(
+        db.pool(),
+        assertion_id,
+        &payload.subject,
+        &expires_at,
+        &now_iso,
+    )
+    .await
+    .map_err(|err| AppError::Internal {
+        request_id: request_id.clone(),
+        reason: err.to_string(),
+    })?;
+    if !fresh {
+        let _ = auth_repo::write_audit_event(
             db.pool(),
-            assertion_id,
-            &payload.subject,
-            &expires_at,
-            &now_iso,
+            None,
+            Some(request_id.as_str()),
+            "session.replay_rejected",
+            Some("assertion"),
+            Some(assertion_id),
+            "denied",
+            "{}",
         )
-        .await
-        .map_err(|err| AppError::Internal {
-            request_id: request_id.clone(),
-            reason: err.to_string(),
-        })?;
-        if !fresh {
-            let _ = auth_repo::write_audit_event(
-                db.pool(),
-                None,
-                Some(request_id.as_str()),
-                "session.replay_rejected",
-                Some("assertion"),
-                Some(assertion_id),
-                "denied",
-                "{}",
-            )
-            .await;
-            return Err(AppError::AuthRequired { request_id });
-        }
+        .await;
+        return Err(AppError::AuthRequired { request_id });
     }
 
     let owner_id = auth_repo::upsert_owner(db.pool(), &payload.subject, &payload.display_name)

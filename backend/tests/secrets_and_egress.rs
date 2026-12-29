@@ -9,10 +9,12 @@ use zeo_security::{ModelDataClass, is_permitted_for_model_egress};
 const SECRET_INVENTORY_YAML: &str = include_str!("../../contracts/secret-inventory.yaml");
 
 fn config_from(pairs: &[(&str, &str)]) -> Result<AppConfig, zeo_backend::ConfigError> {
-    let map: HashMap<String, String> = pairs
+    let mut map: HashMap<String, String> = pairs
         .iter()
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect();
+    map.entry("ZEO_ALLOWED_OWNER_SUBJECT".to_owned())
+        .or_insert_with(|| "test|owner".to_owned());
     AppConfig::from_lookup(|k| map.get(k).cloned())
 }
 

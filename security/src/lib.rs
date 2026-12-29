@@ -26,7 +26,7 @@ pub use secret::Redacted;
 pub use session::{
     CSRF_DERIVATION_CONTEXT, EDGE_TIMESTAMP_MAX_SKEW_SECS, EdgeAssertionError, SESSION_COOKIE_NAME,
     build_clear_session_cookie, build_session_cookie, derive_csrf_token,
-    parse_session_cookie_value, sign_edge_assertion, verify_csrf_token_hash,
-    verify_edge_assertion_payload,
+    parse_session_cookie_value, sign_edge_assertion_v2, verify_csrf_token_hash,
+    verify_edge_assertion_payload_v2,
 };
 pub use storage::{InvalidStorageKey, generate_opaque_storage_key, validate_opaque_storage_key};

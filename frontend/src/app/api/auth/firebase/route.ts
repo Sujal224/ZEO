@@ -11,11 +11,16 @@ const backendOrigin = (
   process.env.ZEO_BACKEND_URL ?? "http://127.0.0.1:8080"
 ).replace(/\/+$/, "");
 
-function isAllowedOwner(firebaseSubject: string, rawUid: string): boolean {
+function getAllowedOwnerSubject(): string | null {
   const allowlist = process.env.ZEO_ALLOWED_OWNER_SUBJECT?.trim();
-  if (!allowlist) {
-    return true;
-  }
+  return allowlist && allowlist.length > 0 ? allowlist : null;
+}
+
+function isAllowedOwner(
+  allowlist: string,
+  firebaseSubject: string,
+  rawUid: string,
+): boolean {
   return allowlist === firebaseSubject || allowlist === rawUid;
 }
 
@@ -31,6 +36,14 @@ export async function POST(req: NextRequest) {
           "Sign-in is almost ready. Add your Firebase Admin keys to frontend/.env.local.",
       },
       { status: 503, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
+  const allowlist = getAllowedOwnerSubject();
+  if (!allowlist) {
+    return NextResponse.json(
+      { error: "Workspace owner allowlist is not configured." },
+      { status: 500, headers: { "Cache-Control": "no-store" } },
     );
   }
 
@@ -74,7 +87,7 @@ export async function POST(req: NextRequest) {
 
   // Always bind identity to the immutable Firebase UID, never email alone.
   const subject = `firebase|${decoded.uid}`;
-  if (!isAllowedOwner(subject, decoded.uid)) {
+  if (!isAllowedOwner(allowlist, subject, decoded.uid)) {
     return NextResponse.json(
       { error: "This account is not authorized for this private workspace." },
       { status: 403, headers: { "Cache-Control": "no-store" } },

@@ -9,6 +9,7 @@ on:
     branches: [main, backend, Frontend, engine]
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -134,10 +135,45 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Check Cargo dependencies, advisories, and licenses
-        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5 (pins cargo-deny 0.22.2)
         with:
           arguments: --locked
           manifest-path: Cargo.toml
+
+  migration_immutability:
+    name: Migration immutability check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Verify migrations 0001-0006 match committed SHA-256 hashes
+        run: sha256sum -c .github/migration-checksums.sha256
+
+  gitleaks:
+    name: Secret scanning (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out full git history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Scan PR diff with Gitleaks
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITLEAKS_VERSION: "8.24.3"
+          GITLEAKS_ENABLE_COMMENTS: "false"
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+
+      - name: Scan full git history with Gitleaks
+        run: gitleaks detect --source . --redact --no-banner -v
 
   secret_and_container_guard:
     name: Secret leak & container policy checks
@@ -165,6 +201,7 @@ jobs:
           test -s .github/dependabot.yml
           test -s .coderabbit.yaml
           test -s .github/deep-review-checklist.md
+          test -s .github/migration-checksums.sha256
 
       - name: Validate Compose syntax
         run: docker compose -f infra/compose.yaml config -q

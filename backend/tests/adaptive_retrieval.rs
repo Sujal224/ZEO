@@ -563,7 +563,9 @@ async fn knowledge_retriever_shares_coverage_budget_fairly_and_checks_sqlite_aut
 #[test]
 fn config_parses_and_validates_rag_coverage_and_hybrid_settings()
 -> Result<(), Box<dyn std::error::Error>> {
-    let default_cfg = AppConfig::from_lookup(|_| None)?;
+    let default_cfg = AppConfig::from_lookup(|k| {
+        (k == "ZEO_ALLOWED_OWNER_SUBJECT").then(|| "test|owner".to_owned())
+    })?;
     assert_eq!(default_cfg.rag_max_candidates, 40);
     assert_eq!(default_cfg.rag_max_passages, 12);
     assert_eq!(default_cfg.rag_broad_max_passages, 18);
@@ -584,6 +586,7 @@ fn config_parses_and_validates_rag_coverage_and_hybrid_settings()
         ("RAG_HYBRID_ENABLED", "false"),
         ("RAG_MAX_LEXICAL_SCAN_CHUNKS", "500"),
         ("RAG_ADAPTIVE_ENABLED", "false"),
+        ("ZEO_ALLOWED_OWNER_SUBJECT", "test|owner"),
     ];
     let map: HashMap<String, String> = pairs
         .iter()
@@ -611,6 +614,7 @@ fn config_parses_and_validates_rag_coverage_and_hybrid_settings()
 
     // EMBED_QUERY_PREFIX / EMBED_DOCUMENT_PREFIX must preserve intentional trailing spaces.
     let prefix_cfg = AppConfig::from_lookup(|k| match k {
+        "ZEO_ALLOWED_OWNER_SUBJECT" => Some("test|owner".to_owned()),
         "EMBED_QUERY_PREFIX" => {
             Some("Represent this sentence for searching relevant passages: \r\n".to_owned())
         }
@@ -626,6 +630,7 @@ fn config_parses_and_validates_rag_coverage_and_hybrid_settings()
         Some("passage: ")
     );
     let blank_prefix_cfg = AppConfig::from_lookup(|k| match k {
+        "ZEO_ALLOWED_OWNER_SUBJECT" => Some("test|owner".to_owned()),
         "EMBED_QUERY_PREFIX" => Some("   ".to_owned()),
         _ => None,
     })?;

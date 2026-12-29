@@ -1,12 +1,13 @@
 use zeo_security::headers::validate_idempotency_key;
-use zeo_security::session::{sign_edge_assertion_v2, verify_edge_assertion_payload_v2};
+use zeo_security::session::{
+    is_valid_assertion_id, sign_edge_assertion_v2, verify_edge_assertion_payload_v2,
+};
 use zeo_security::{
     EdgeAssertionError, ModelDataClass, OwnerId, Principal, Redacted, RequestId, ToolPermission,
     ToolPolicy, build_clear_session_cookie, build_session_cookie, constant_time_eq,
     derive_csrf_token, generate_opaque_storage_key, generate_opaque_token, is_origin_allowed,
-    is_permitted_for_model_egress, parse_session_cookie_value, sha256_hex, sign_edge_assertion,
-    validate_opaque_storage_key, verify_csrf_token_hash, verify_edge_assertion_payload,
-    verify_request_origin,
+    is_permitted_for_model_egress, parse_session_cookie_value, sha256_hex,
+    validate_opaque_storage_key, verify_csrf_token_hash, verify_request_origin,
 };
 
 #[test]
@@ -171,62 +172,7 @@ fn origin_policy_allows_dev_loopback_twins_and_locks_down_production() {
 #[test]
 fn edge_assertion_hmac_enforces_skew_subject_allowlist_and_signature() {
     let secret = "edge-proxy-hmac-secret-at-least-32-bytes";
-    let Ok(sig) = sign_edge_assertion(secret, "oidc|alice", "Alice", 1_700_000_000) else {
-        panic!("edge signing should succeed");
-    };
-
-    assert_eq!(
-        verify_edge_assertion_payload(
-            secret,
-            Some("oidc|alice"),
-            Some(&sig),
-            "oidc|alice",
-            "Alice",
-            1_700_000_000,
-            1_700_000_030,
-        ),
-        Ok(())
-    );
-    // Clock skew > 60s
-    assert_eq!(
-        verify_edge_assertion_payload(
-            secret,
-            Some("oidc|alice"),
-            Some(&sig),
-            "oidc|alice",
-            "Alice",
-            1_700_000_000,
-            1_700_000_120,
-        ),
-        Err(EdgeAssertionError::TimestampSkewExceeded)
-    );
-    // Wrong allowlisted subject
-    assert_eq!(
-        verify_edge_assertion_payload(
-            secret,
-            Some("oidc|bob"),
-            Some(&sig),
-            "oidc|alice",
-            "Alice",
-            1_700_000_000,
-            1_700_000_010,
-        ),
-        Err(EdgeAssertionError::SubjectNotAllowlisted)
-    );
-    // Tampered display_name
-    assert_eq!(
-        verify_edge_assertion_payload(
-            secret,
-            None,
-            Some(&sig),
-            "oidc|alice",
-            "Mallory",
-            1_700_000_000,
-            1_700_000_010,
-        ),
-        Err(EdgeAssertionError::InvalidSignature)
-    );
-    // Versioned v2 one-use assertion ID signing & validation
+    // Versioned v2 one-use assertion ID signing & validation (v1 fallback removed).
     let Ok(sig_v2) = sign_edge_assertion_v2(
         secret,
         "firebase|owner-1",
@@ -239,7 +185,7 @@ fn edge_assertion_hmac_enforces_skew_subject_allowlist_and_signature() {
     assert_eq!(
         verify_edge_assertion_payload_v2(
             secret,
-            Some("firebase|owner-1"),
+            "firebase|owner-1",
             Some(&sig_v2),
             "firebase|owner-1",
             "Owner",
@@ -249,10 +195,39 @@ fn edge_assertion_hmac_enforces_skew_subject_allowlist_and_signature() {
         ),
         Ok(())
     );
+    // Empty/whitespace allowlist must fail closed.
     assert_eq!(
         verify_edge_assertion_payload_v2(
             secret,
-            Some("firebase|owner-1"),
+            "   ",
+            Some(&sig_v2),
+            "firebase|owner-1",
+            "Owner",
+            1_700_000_000,
+            "asrt-001",
+            1_700_000_030,
+        ),
+        Err(EdgeAssertionError::SubjectNotAllowlisted)
+    );
+    // Wrong allowlisted subject fails closed.
+    assert_eq!(
+        verify_edge_assertion_payload_v2(
+            secret,
+            "firebase|someone-else",
+            Some(&sig_v2),
+            "firebase|owner-1",
+            "Owner",
+            1_700_000_000,
+            "asrt-001",
+            1_700_000_030,
+        ),
+        Err(EdgeAssertionError::SubjectNotAllowlisted)
+    );
+    // Tampered assertion_id or display_name fails signature check.
+    assert_eq!(
+        verify_edge_assertion_payload_v2(
+            secret,
+            "firebase|owner-1",
             Some(&sig_v2),
             "firebase|owner-1",
             "Owner",
@@ -265,7 +240,22 @@ fn edge_assertion_hmac_enforces_skew_subject_allowlist_and_signature() {
     assert_eq!(
         verify_edge_assertion_payload_v2(
             secret,
-            Some("firebase|owner-1"),
+            "firebase|owner-1",
+            Some(&sig_v2),
+            "firebase|owner-1",
+            "Mallory",
+            1_700_000_000,
+            "asrt-001",
+            1_700_000_030,
+        ),
+        Err(EdgeAssertionError::InvalidSignature)
+    );
+    // Blank assertion_id rejected.
+    assert!(!is_valid_assertion_id(" "));
+    assert_eq!(
+        verify_edge_assertion_payload_v2(
+            secret,
+            "firebase|owner-1",
             Some(&sig_v2),
             "firebase|owner-1",
             "Owner",
@@ -275,10 +265,11 @@ fn edge_assertion_hmac_enforces_skew_subject_allowlist_and_signature() {
         ),
         Err(EdgeAssertionError::InvalidAssertionId)
     );
+    // Clock skew > 60s rejected.
     assert_eq!(
         verify_edge_assertion_payload_v2(
             secret,
-            Some("firebase|owner-1"),
+            "firebase|owner-1",
             Some(&sig_v2),
             "firebase|owner-1",
             "Owner",
