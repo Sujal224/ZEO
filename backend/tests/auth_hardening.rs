@@ -197,7 +197,10 @@ async fn phase_01_idle_and_absolute_expiry_revoke_sessions() -> TestResult {
         .execute(db.pool())
         .await?;
 
-    let cfg = Arc::new(config_with(&[("ZEO_ENV", "test")])?);
+    let cfg = Arc::new(config_with(&[
+        ("ZEO_ENV", "test"),
+        ("ZEO_ALLOWED_OWNER_SUBJECT", "firebase|owner-1"),
+    ])?);
     let app = build_router(
         AppState::new(
             cfg,
@@ -333,4 +336,138 @@ fn phase_01_login_rate_limiter_blocks_burst_and_resets_after_window() {
     assert!(limiter.check("203.0.113.11", 1_030));
     // After 60s window passes, allowed again.
     assert!(limiter.check("203.0.113.10", 1_061));
+}
+
+#[test]
+fn pr_01_startup_requires_owner_allowlist_and_limits_dev_insecure_to_loopback() {
+    // Missing or blank ZEO_ALLOWED_OWNER_SUBJECT must fail closed.
+    assert!(config_with(&[("ZEO_ENV", "test")]).is_err());
+    assert!(config_with(&[("ZEO_ENV", "test"), ("ZEO_ALLOWED_OWNER_SUBJECT", "   ")]).is_err());
+    assert!(
+        config_with(&[
+            ("ZEO_ENV", "production"),
+            ("PUBLIC_ORIGIN", "https://zeo.example"),
+        ])
+        .is_err()
+    );
+
+    // ZEO_DEV_INSECURE=1 works ONLY on loopback bind + loopback/absent PUBLIC_ORIGIN outside prod.
+    for (bind, origin) in [
+        ("127.0.0.1", "http://127.0.0.1:3000"),
+        ("127.0.0.1", "http://localhost:3000"),
+        ("::1", "http://[::1]:3000"),
+    ] {
+        let cfg = config_with(&[
+            ("ZEO_ENV", "development"),
+            ("ZEO_BIND_HOST", bind),
+            ("PUBLIC_ORIGIN", origin),
+            ("ZEO_DEV_INSECURE", "1"),
+        ]);
+        assert!(
+            cfg.is_ok(),
+            "expected loopback dev config ({bind}, {origin}) to succeed"
+        );
+    }
+
+    // Rejected on non-loopback bind host, spoofed/non-loopback PUBLIC_ORIGIN, or production.
+    for bad in [
+        &[
+            ("ZEO_ENV", "development"),
+            ("ZEO_BIND_HOST", "0.0.0.0"),
+            ("ZEO_DEV_INSECURE", "1"),
+        ][..],
+        &[
+            ("ZEO_ENV", "development"),
+            ("ZEO_BIND_HOST", "127.0.0.1"),
+            ("PUBLIC_ORIGIN", "http://localhost.evil.com:3000"),
+            ("ZEO_DEV_INSECURE", "1"),
+        ][..],
+        &[
+            ("ZEO_ENV", "development"),
+            ("ZEO_BIND_HOST", "127.0.0.1"),
+            ("PUBLIC_ORIGIN", "http://127.0.0.1@evil.com:3000"),
+            ("ZEO_DEV_INSECURE", "1"),
+        ][..],
+        &[
+            ("ZEO_ENV", "development"),
+            ("ZEO_BIND_HOST", "127.0.0.1"),
+            ("PUBLIC_ORIGIN", "https://zeo.example"),
+            ("ZEO_DEV_INSECURE", "1"),
+        ][..],
+        &[
+            ("ZEO_ENV", "production"),
+            ("ZEO_BIND_HOST", "127.0.0.1"),
+            ("PUBLIC_ORIGIN", "https://localhost:3000"),
+            ("ZEO_DEV_INSECURE", "1"),
+        ][..],
+    ] {
+        assert!(
+            config_with(bad).is_err(),
+            "expected config to fail: {bad:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pr_01_assertion_without_assertion_id_is_rejected() -> TestResult {
+    let tmp = TempDbDir::new("zeo-p01-no-v1");
+    let db = Database::connect(&tmp.sqlite_url(), 2, 5_000).await?;
+    db.migrate().await?;
+
+    let secret = "phase-01-edge-secret-no-v1-fallback";
+    let cfg = Arc::new(config_with(&[
+        ("ZEO_ENV", "test"),
+        ("PUBLIC_ORIGIN", "https://zeo.local"),
+        ("ZEO_EDGE_ASSERTION_SECRET", secret),
+        ("ZEO_ALLOWED_OWNER_SUBJECT", "firebase|owner-allowed"),
+    ])?);
+    let app = build_router(
+        AppState::new(
+            cfg,
+            Arc::new(UnavailableEngine::default()),
+            DatabaseStatus::Ready,
+            CancellationToken::new(),
+        )
+        .with_database(db),
+    );
+
+    let now = current_unix_secs();
+    // Missing assertion_id field entirely -> 401
+    let missing_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session/establish")
+                .header("content-type", "application/json")
+                .header(EDGE_SIGNATURE_HEADER, "deadbeef")
+                .body(Body::from(serde_json::to_vec(&json!({
+                    "subject": "firebase|owner-allowed",
+                    "display_name": "Owner",
+                    "timestamp": now,
+                }))?))?,
+        )
+        .await?;
+    assert_eq!(missing_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Blank assertion_id -> 401 even with valid v2 signature computed over ""
+    let blank_sig = sign_edge_assertion_v2(secret, "firebase|owner-allowed", "Owner", now, "")?;
+    let blank_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session/establish")
+                .header("content-type", "application/json")
+                .header(EDGE_SIGNATURE_HEADER, &blank_sig)
+                .body(Body::from(serde_json::to_vec(&json!({
+                    "subject": "firebase|owner-allowed",
+                    "display_name": "Owner",
+                    "timestamp": now,
+                    "assertion_id": "   ",
+                }))?))?,
+        )
+        .await?;
+    assert_eq!(blank_resp.status(), StatusCode::UNAUTHORIZED);
+
+    Ok(())
 }

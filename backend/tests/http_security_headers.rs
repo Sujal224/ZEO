@@ -17,10 +17,13 @@ use zeo_engine::UnavailableEngine;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn test_app() -> TestResult<axum::Router> {
-    let map: HashMap<String, String> = [("ZEO_ENV", "test")]
-        .into_iter()
-        .map(|(k, v)| (k.to_owned(), v.to_owned()))
-        .collect();
+    let map: HashMap<String, String> = [
+        ("ZEO_ENV", "test"),
+        ("ZEO_ALLOWED_OWNER_SUBJECT", "test|owner"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect();
     let cfg = Arc::new(AppConfig::from_lookup(|k| map.get(k).cloned())?);
     Ok(build_router(AppState::new(
         cfg,

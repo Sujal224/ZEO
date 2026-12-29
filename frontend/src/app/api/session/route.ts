@@ -37,19 +37,20 @@ export async function GET(req: NextRequest) {
     }
 
     const secret = process.env.ZEO_EDGE_ASSERTION_SECRET?.trim();
-    const allowlistConfigured = Boolean(process.env.ZEO_ALLOWED_OWNER_SUBJECT?.trim());
+    const devInsecure = process.env.ZEO_DEV_INSECURE?.trim() === "1";
     const host = req.headers.get("host") ?? "";
     if (
       upstream.status === 401 &&
       process.env.NODE_ENV !== "production" &&
       secret &&
-      !allowlistConfigured &&
+      devInsecure &&
       isLoopbackHost(host)
     ) {
       const subject = "local|developer";
       const displayName = "Local Workspace";
       const timestamp = Math.floor(Date.now() / 1000);
-      const canonical = `${subject}:${displayName}:${timestamp}`;
+      const assertionId = crypto.randomUUID();
+      const canonical = `v2:${subject}:${displayName}:${timestamp}:${assertionId}`;
       const signature = crypto.createHmac("sha256", secret).update(canonical).digest("hex");
 
       const est = await fetch(`${backendOrigin}/api/v1/session/establish`, {
@@ -58,7 +59,12 @@ export async function GET(req: NextRequest) {
           "Content-Type": "application/json",
           "x-zeo-edge-signature": signature,
         },
-        body: JSON.stringify({ subject, display_name: displayName, timestamp }),
+        body: JSON.stringify({
+          subject,
+          display_name: displayName,
+          timestamp,
+          assertion_id: assertionId,
+        }),
         cache: "no-store",
         signal: AbortSignal.timeout(2_000),
       });

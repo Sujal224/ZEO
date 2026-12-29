@@ -131,6 +131,7 @@ pub struct AppConfig {
     pub session_cookie_secure: bool,
     pub edge_assertion_secret: Option<Redacted<String>>,
     pub allowed_owner_subject: Option<String>,
+    pub dev_insecure: bool,
     #[validate(range(min = 1, max = 60))]
     pub sse_heartbeat_secs: u64,
     #[validate(range(min = 5, max = 300))]
@@ -209,6 +210,7 @@ impl fmt::Debug for AppConfig {
             .field("session_cookie_secure", &self.session_cookie_secure)
             .field("edge_assertion_secret", &self.edge_assertion_secret)
             .field("allowed_owner_subject", &self.allowed_owner_subject)
+            .field("dev_insecure", &self.dev_insecure)
             .field("sse_heartbeat_secs", &self.sse_heartbeat_secs)
             .field("chat_deadline_secs", &self.chat_deadline_secs)
             .field("blob_dir", &self.blob_dir)
@@ -358,6 +360,7 @@ impl AppConfig {
         let edge_assertion_secret =
             non_empty(&lookup, "ZEO_EDGE_ASSERTION_SECRET").map(Redacted::new);
         let allowed_owner_subject = non_empty(&lookup, "ZEO_ALLOWED_OWNER_SUBJECT");
+        let dev_insecure = parse_bool(&lookup, "ZEO_DEV_INSECURE", false)?;
         let sse_heartbeat_secs = parse_num(
             &lookup,
             "ZEO_SSE_HEARTBEAT_SECS",
@@ -460,6 +463,7 @@ impl AppConfig {
             session_cookie_secure,
             edge_assertion_secret,
             allowed_owner_subject,
+            dev_insecure,
             sse_heartbeat_secs,
             chat_deadline_secs,
             blob_dir,
@@ -548,7 +552,55 @@ impl AppConfig {
         Duration::from_secs(self.chat_timeout_secs)
     }
 
+    /// True only when `ZEO_DEV_INSECURE=1` is explicitly enabled outside production
+    /// and every configured bind/public host is strictly loopback (`localhost`, `127.0.0.1`, `::1`).
+    #[must_use]
+    pub fn dev_insecure_loopback_active(&self) -> bool {
+        self.dev_insecure
+            && self.env != AppEnv::Production
+            && self.bind_host.is_loopback()
+            && self
+                .public_origin
+                .as_deref()
+                .is_none_or(is_loopback_origin_host)
+    }
+
     fn validate_cross_field_rules(&self) -> Result<(), ConfigError> {
+        if self.dev_insecure {
+            if self.env == AppEnv::Production {
+                return Err(ConfigError::InvalidValue {
+                    key: "ZEO_DEV_INSECURE",
+                    reason: "ZEO_DEV_INSECURE is forbidden when ZEO_ENV=production".to_owned(),
+                });
+            }
+            if !self.bind_host.is_loopback() {
+                return Err(ConfigError::InvalidValue {
+                    key: "ZEO_DEV_INSECURE",
+                    reason: "ZEO_DEV_INSECURE requires a loopback bind host (127.0.0.1 or ::1)"
+                        .to_owned(),
+                });
+            }
+            if let Some(origin) = &self.public_origin
+                && !is_loopback_origin_host(origin)
+            {
+                return Err(ConfigError::InvalidValue {
+                    key: "ZEO_DEV_INSECURE",
+                    reason: "ZEO_DEV_INSECURE requires a loopback PUBLIC_ORIGIN (localhost, 127.0.0.1, or ::1)".to_owned(),
+                });
+            }
+        }
+
+        let allowlist_present = self
+            .allowed_owner_subject
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        if !allowlist_present && !self.dev_insecure_loopback_active() {
+            return Err(ConfigError::InvalidValue {
+                key: "ZEO_ALLOWED_OWNER_SUBJECT",
+                reason: "ZEO_ALLOWED_OWNER_SUBJECT is required (set ZEO_DEV_INSECURE=1 only on loopback dev hosts)".to_owned(),
+            });
+        }
+
         if let Some(origin) = &self.public_origin {
             let valid_scheme = origin.starts_with("https://")
                 || (self.env != AppEnv::Production && origin.starts_with("http://"));
@@ -629,6 +681,34 @@ impl AppConfig {
 
         Ok(())
     }
+}
+
+fn is_loopback_origin_host(origin: &str) -> bool {
+    let Some(rest) = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let host = if let Some(after_bracket) = authority.strip_prefix('[') {
+        let Some((ipv6, tail)) = after_bracket.split_once(']') else {
+            return false;
+        };
+        if !tail.is_empty() && !tail.starts_with(':') {
+            return false;
+        }
+        ipv6
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    };
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "::1"
+    )
 }
 
 fn validate_http_url(key: &'static str, url: &str) -> Result<(), ConfigError> {

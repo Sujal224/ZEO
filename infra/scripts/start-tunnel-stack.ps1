@@ -25,6 +25,10 @@ if (-not (Test-Path $QdrantExe)) { throw "Missing Qdrant binary at $QdrantExe" }
 if (-not (Test-Path $BackendExe)) { throw "Missing backend binary at $BackendExe (build with cargo build -p zeo-backend)" }
 if (-not (Test-Path $RootEnv)) { throw "Missing root .env file" }
 
+if (-not [string]::IsNullOrWhiteSpace($env:ZEO_DEV_INSECURE)) {
+  throw "Refusing to start tunnel stack: ZEO_DEV_INSECURE is set in the environment."
+}
+
 $Cloudflared = Get-Command cloudflared -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
 if (-not $Cloudflared -and (Test-Path "C:\Program Files (x86)\cloudflared\cloudflared.exe")) {
   $Cloudflared = "C:\Program Files (x86)\cloudflared\cloudflared.exe"
@@ -44,6 +48,9 @@ Get-Content $RootEnv | ForEach-Object {
     if ($idx -gt 0) {
       $k = $line.Substring(0, $idx).Trim()
       $v = $line.Substring($idx + 1).Trim().Trim('"').Trim("'")
+      if ($k -eq "ZEO_DEV_INSECURE" -and -not [string]::IsNullOrWhiteSpace($v)) {
+        throw "Refusing to start tunnel stack: ZEO_DEV_INSECURE must not be set in .env."
+      }
       [System.Environment]::SetEnvironmentVariable($k, $v, "Process")
     }
   }

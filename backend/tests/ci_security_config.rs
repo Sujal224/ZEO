@@ -9,6 +9,7 @@ const PR_TEMPLATE: &str = include_str!("../../.github/pull_request_template.md")
 const DEPENDABOT: &str = include_str!("../../.github/dependabot.yml");
 const CODERABBIT: &str = include_str!("../../.coderabbit.yaml");
 const DEEP_REVIEW_CHECKLIST: &str = include_str!("../../.github/deep-review-checklist.md");
+const START_TUNNEL_SCRIPT: &str = include_str!("../../infra/scripts/start-tunnel-stack.ps1");
 
 fn is_40_hex_sha(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit())
@@ -523,4 +524,11 @@ fn pr_governance_and_two_layer_review_files_cover_core_boundaries() {
 
     assert!(DEEP_REVIEW_CHECKLIST.contains("Layer 2 Deep Review"));
     assert!(DEEP_REVIEW_CHECKLIST.contains("OwnerId"));
+}
+
+#[test]
+fn tunnel_start_script_refuses_to_start_when_dev_insecure_is_set() {
+    assert!(START_TUNNEL_SCRIPT.contains("$env:ZEO_DEV_INSECURE"));
+    assert!(START_TUNNEL_SCRIPT.contains("$k -eq \"ZEO_DEV_INSECURE\""));
+    assert!(START_TUNNEL_SCRIPT.contains("Refusing to start tunnel stack"));
 }
