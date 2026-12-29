@@ -1,0 +1,64 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Layer 1 Automated PR Reviewer: fast, diff-focused line-by-line review on GitHub.
+# Deep cross-crate, local-doc, and security architecture reviews are handled by Layer 2
+# (see .github/deep-review-checklist.md) so the two reviewers do not duplicate noise.
+
+language: "en-US"
+reviews:
+  profile: "assertive"
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: false
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - "main"
+      - "backend"
+      - "Frontend"
+      - "engine"
+  path_filters:
+    - "!**/*.lock"
+    - "!**/pnpm-lock.yaml"
+    - "!**/Cargo.lock"
+    - "!data/**"
+    - "!target/**"
+    - "!frontend/.next/**"
+  path_instructions:
+    - path: "**/*.rs"
+      instructions: >-
+        Focus on diff-level bugs, error handling, edge cases, and Rust safety.
+        Flag any unsafe code, unwrap()/expect() in production paths, unvalidated
+        inputs, panics, or missing owner scoping on queries. Avoid style nitpicks
+        already enforced by rustfmt and clippy.
+    - path: "backend/**"
+      instructions: >-
+        Check HTTP status codes, auth/CSRF/idempotency handling on state-changing
+        routes, SQL query parameterization, bounded upload/body limits, and SSE
+        cancellation/error handling.
+    - path: "ZeoTopia/**"
+      instructions: >-
+        Check citation/evidence grounding, bounded parsing limits, and safe SQL
+        plan compilation. Flag any path allowing unrestricted model-authored SQL
+        or unverified source references.
+    - path: "security/**"
+      instructions: >-
+        Review strictly for fail-closed behavior, constant-time secret checks,
+        safe header defaults, and accidental debug/secret exposure.
+    - path: "frontend/**"
+      instructions: >-
+        Focus on React 19 / Next.js 16 correctness, TypeScript strictness,
+        unescaped HTML/XSS risks, SSE parsing edge cases, and accessible UI states.
+        Ignore formatting preferences.
+    - path: "infra/**"
+      instructions: >-
+        Flag overly permissive container settings (root user, host networking,
+        Docker socket mounts, missing cap_drop/no-new-privileges) or hardcoded
+        secrets and public exposure of internal services.
+    - path: ".github/workflows/**"
+      instructions: >-
+        Verify ci.yml stays read-only (permissions: contents: read) with no
+        secrets.* or pull_request_target usage. Check that pinned versions and
+        locked install commands are preserved.

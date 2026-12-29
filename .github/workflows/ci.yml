@@ -80,6 +80,24 @@ jobs:
         working-directory: frontend
         run: pnpm lint
 
+      - name: Build frontend production bundle
+        working-directory: frontend
+        run: pnpm build
+
+  supply_chain:
+    name: Supply-chain dependency check (cargo-deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Check Cargo dependencies, advisories, and licenses
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          arguments: --locked
+          manifest-path: Cargo.toml
+
   secret_and_container_guard:
     name: Secret leak & container policy checks
     runs-on: ubuntu-latest
@@ -98,6 +116,14 @@ jobs:
             echo "ERROR: private key material detected in tracked file"
             exit 1
           fi
+
+      - name: Verify repository governance files exist
+        run: |
+          test -s .github/CODEOWNERS
+          test -s .github/pull_request_template.md
+          test -s .github/dependabot.yml
+          test -s .coderabbit.yaml
+          test -s .github/deep-review-checklist.md
 
       - name: Validate Compose syntax
         run: docker compose -f infra/compose.yaml config -q
