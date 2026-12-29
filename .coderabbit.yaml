@@ -13,7 +13,10 @@ reviews:
   collapse_walkthrough: false
   auto_review:
     enabled: true
+    auto_incremental_review: false
     drafts: false
+    ignore_usernames:
+      - "dependabot[bot]"
     base_branches:
       - "main"
       - "backend"
