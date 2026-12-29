@@ -28,6 +28,7 @@ frontend/test-results/
 frontend/tests/
 
 # Local planning docs and IDE state
+docs/
 Agent.md
 Astra.md
 AstraCyber.md

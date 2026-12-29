@@ -1,0 +1,5 @@
+# Verified false positives: synthetic Idempotency-Key test literals ("idem-policy-001", "idem-nosrc-001")
+4a75ec57622f7bd2b0b4a387d019394675e3e23d:backend/tests/phase_03_6_live_pipeline.rs:generic-api-key:793
+3e29f39a2fc259d40dd662e8f4e4a626a1120417:backend/tests/phase_03_6_live_pipeline.rs:generic-api-key:793
+20befbfa7f21822e280dc3f81c2aa54914b60929:backend/tests/api_v1.rs:generic-api-key:853
+472c79b6fb0d676aaca68171c92e1535cd10b986:backend/tests/api_v1.rs:generic-api-key:853
