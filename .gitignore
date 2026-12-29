@@ -18,8 +18,12 @@
 .DS_Store
 Thumbs.db
 
-# Local design guide & roadmap (kept local only)
+# Local design guide, planning docs, & roadmaps (kept local only)
+/docs/
 Agent.md
+Astra.md
+AstraCyber.md
+CloudP0.md
 ExcelIntelligence.md
 
 # Local frontend tests (kept local only)

@@ -2,13 +2,50 @@
 
 use std::collections::BTreeMap;
 
+use sha2::{Digest, Sha256};
+
 const CI_YAML: &str = include_str!("../../.github/workflows/ci.yml");
 const DENY_TOML: &str = include_str!("../../deny.toml");
+const GITIGNORE: &str = include_str!("../../.gitignore");
 const CODEOWNERS: &str = include_str!("../../.github/CODEOWNERS");
 const PR_TEMPLATE: &str = include_str!("../../.github/pull_request_template.md");
 const DEPENDABOT: &str = include_str!("../../.github/dependabot.yml");
 const CODERABBIT: &str = include_str!("../../.coderabbit.yaml");
 const DEEP_REVIEW_CHECKLIST: &str = include_str!("../../.github/deep-review-checklist.md");
+const MIGRATION_CHECKSUMS: &str = include_str!("../../.github/migration-checksums.sha256");
+
+const FROZEN_MIGRATIONS: [(&str, &str, &[u8]); 6] = [
+    (
+        "backend/migrations/0001_initial_schema.sql",
+        "6f00e0d79bcba7d73d73d18e5250deccbbf3adf4db1002238c8760d391639d4d",
+        include_bytes!("../../backend/migrations/0001_initial_schema.sql"),
+    ),
+    (
+        "backend/migrations/0002_qdrant_primary_knowledge.sql",
+        "4f7ce2a82d9a400acc11f000279a4dfcd38929ab4bd98115a25122c6c5f3e2b3",
+        include_bytes!("../../backend/migrations/0002_qdrant_primary_knowledge.sql"),
+    ),
+    (
+        "backend/migrations/0003_workbook_discovery.sql",
+        "5bb18a9097bfc3f6e78b267eba2c9e67afcdb16bd55c5845a21703cefdef31ab",
+        include_bytes!("../../backend/migrations/0003_workbook_discovery.sql"),
+    ),
+    (
+        "backend/migrations/0004_formula_metadata_and_approvals.sql",
+        "4a58477731528247a2e94c456d4457055b9eae0d6567012090fff404fd4c8ac9",
+        include_bytes!("../../backend/migrations/0004_formula_metadata_and_approvals.sql"),
+    ),
+    (
+        "backend/migrations/0005_analytics_plans_and_provenance.sql",
+        "5dbb71ff8dbf490179b5af45b239577392a86dd4183dc4aa57caea8a7d3e9d98",
+        include_bytes!("../../backend/migrations/0005_analytics_plans_and_provenance.sql"),
+    ),
+    (
+        "backend/migrations/0006_edge_assertion_replay.sql",
+        "f06704535bb9e4dcc728ae7bc83acf4fabc49fb0fde15b3bcba272573b3133b0",
+        include_bytes!("../../backend/migrations/0006_edge_assertion_replay.sql"),
+    ),
+];
 
 fn is_40_hex_sha(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit())
@@ -84,6 +121,10 @@ fn validate_ci_workflow(raw_yaml: &str) -> Result<(), String> {
         "pnpm typecheck",
         "pnpm lint",
         "pnpm build",
+        "sha256sum -c .github/migration-checksums.sha256",
+        "fetch-depth: 0",
+        "GITLEAKS_VERSION: \"8.24.3\"",
+        "gitleaks detect --source . --redact --no-banner",
         "docker compose -f infra/compose.yaml config -q",
     ] {
         if !ci_yaml.contains(required) {
@@ -109,6 +150,7 @@ fn validate_ci_workflow(raw_yaml: &str) -> Result<(), String> {
     let mut workflow_contents_read = false;
     let mut job_names: Vec<String> = Vec::new();
     let mut found_cargo_deny_action = false;
+    let mut found_gitleaks_action = false;
     let mut in_jobs = false;
     let mut current_job_indent: Option<usize> = None;
     let mut in_permissions_block_indent: Option<usize> = None;
@@ -212,6 +254,9 @@ fn validate_ci_workflow(raw_yaml: &str) -> Result<(), String> {
             if reference.starts_with("EmbarkStudios/cargo-deny-action@") {
                 found_cargo_deny_action = true;
             }
+            if reference.starts_with("gitleaks/gitleaks-action@") {
+                found_gitleaks_action = true;
+            }
             let Some((_, rev)) = reference.split_once('@') else {
                 return Err(format!("action reference missing '@': '{reference}'"));
             };
@@ -233,12 +278,17 @@ fn validate_ci_workflow(raw_yaml: &str) -> Result<(), String> {
     if !found_cargo_deny_action {
         return Err("CI workflow must invoke EmbarkStudios/cargo-deny-action".to_owned());
     }
+    if !found_gitleaks_action {
+        return Err("CI workflow must invoke gitleaks/gitleaks-action".to_owned());
+    }
 
     // Keep exact job names aligned with the protect-main GitHub ruleset.
     for required_check in [
         "Rust checks & security tests",
         "Frontend typecheck & lint",
         "Supply-chain dependency check (cargo-deny)",
+        "Migration immutability check",
+        "Secret scanning (gitleaks)",
         "Secret leak & container policy checks",
     ] {
         if !job_names.iter().any(|name| name == required_check) {
@@ -523,4 +573,42 @@ fn pr_governance_and_two_layer_review_files_cover_core_boundaries() {
 
     assert!(DEEP_REVIEW_CHECKLIST.contains("Layer 2 Deep Review"));
     assert!(DEEP_REVIEW_CHECKLIST.contains("OwnerId"));
+    assert!(
+        GITIGNORE.lines().any(|line| line.trim() == "/docs/"),
+        ".gitignore must ignore /docs/ so local planning docs are never committed"
+    );
+}
+
+#[test]
+fn frozen_migrations_0001_through_0006_match_committed_sha256_hashes() {
+    let manifest_lines: BTreeMap<&str, &str> = MIGRATION_CHECKSUMS
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let hash = parts.next()?;
+            let path = parts.next()?;
+            Some((path, hash))
+        })
+        .collect();
+
+    assert_eq!(
+        manifest_lines.len(),
+        FROZEN_MIGRATIONS.len(),
+        ".github/migration-checksums.sha256 must list exactly migrations 0001-0006"
+    );
+
+    for (path, expected_hash, bytes) in FROZEN_MIGRATIONS {
+        let actual_hash = hex::encode(Sha256::digest(bytes));
+        assert_eq!(
+            actual_hash, expected_hash,
+            "frozen migration '{path}' was modified; add a new numbered migration instead"
+        );
+        assert_eq!(
+            manifest_lines.get(path).copied(),
+            Some(expected_hash),
+            ".github/migration-checksums.sha256 hash mismatch for '{path}'"
+        );
+    }
 }
