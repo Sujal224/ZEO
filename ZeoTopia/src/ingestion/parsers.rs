@@ -594,8 +594,8 @@ impl SimpleToUnicodeCMap {
                 }
             }
         } else {
-            for chunk in bytes.chunks_exact(2) {
-                let code = u32::from(u16::from_be_bytes([chunk[0], chunk[1]]));
+            for &[hi, lo] in bytes.as_chunks::<2>().0 {
+                let code = u32::from(u16::from_be_bytes([hi, lo]));
                 if let Some(s) = self.mappings.get(&code) {
                     out.push_str(s);
                 }
@@ -660,9 +660,9 @@ fn parse_hex_bytes(token: &str) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = Vec::with_capacity(hex_chars.len() / 2);
-    for pair in hex_chars.chunks_exact(2) {
-        let hi = hex_digit(pair[0])?;
-        let lo = hex_digit(pair[1])?;
+    for &[hi_hex, lo_hex] in hex_chars.as_chunks::<2>().0 {
+        let hi = hex_digit(hi_hex)?;
+        let lo = hex_digit(lo_hex)?;
         out.push((hi << 4) | lo);
     }
     Some(out)
@@ -690,8 +690,10 @@ fn utf16be_to_string(bytes: &[u8]) -> Option<String> {
         return None;
     }
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[hi, lo]| u16::from_be_bytes([hi, lo]))
         .collect();
     let decoded: String = char::decode_utf16(units).filter_map(Result::ok).collect();
     Some(decoded)
