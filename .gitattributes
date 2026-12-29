@@ -2,5 +2,6 @@
 # so sqlx SHA-384 checksums never drift between checkouts.
 *.sql text eol=lf
 *.sha256 text eol=lf
+.gitleaksignore text eol=lf
 *.sh text eol=lf
 *.ps1 text eol=crlf
