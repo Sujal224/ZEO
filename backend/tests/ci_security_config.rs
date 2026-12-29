@@ -121,6 +121,7 @@ fn validate_ci_workflow(raw_yaml: &str) -> Result<(), String> {
         "pnpm install --frozen-lockfile",
         "pnpm typecheck",
         "pnpm lint",
+        "pnpm vitest run",
         "pnpm build",
         "sha256sum -c .github/migration-checksums.sha256",
         "fetch-depth: 0",
