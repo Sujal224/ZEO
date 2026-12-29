@@ -5,8 +5,8 @@
 //! - Only SHA-256 hashes of session and CSRF tokens are persisted in storage.
 //! - CSRF tokens derive deterministically via domain-separated HMAC-SHA256 from the raw
 //!   `HttpOnly` session cookie so database dumps cannot reconstruct either token.
-//! - Edge assertions enforce bounded timestamp skew, optional subject allowlists, and
-//!   constant-time HMAC-SHA256 verification.
+//! - Edge assertions enforce bounded timestamp skew, mandatory subject allowlists,
+//!   one-use v2 assertion IDs, and constant-time HMAC-SHA256 verification.
 
 use thiserror::Error;
 
@@ -113,57 +113,6 @@ pub fn parse_session_cookie_value(raw_cookie_header: &str) -> Option<String> {
     None
 }
 
-/// Compute the canonical HMAC-SHA256 hex signature over `subject:display_name:timestamp_unix`.
-pub fn sign_edge_assertion(
-    secret: &str,
-    subject: &str,
-    display_name: &str,
-    timestamp_unix: u64,
-) -> Result<String, CryptoError> {
-    let canonical = format!(
-        "{}:{}:{}",
-        subject.trim(),
-        display_name.trim(),
-        timestamp_unix
-    );
-    hmac_sha256_hex(secret.as_bytes(), canonical.as_bytes())
-}
-
-/// Verify a reverse-proxy edge assertion against clock skew, optional subject allowlist,
-/// and constant-time HMAC-SHA256 signature equality.
-pub fn verify_edge_assertion_payload(
-    secret: &str,
-    allowed_subject: Option<&str>,
-    signature_hex: Option<&str>,
-    subject: &str,
-    display_name: &str,
-    timestamp_unix: u64,
-    now_unix: u64,
-) -> Result<(), EdgeAssertionError> {
-    if now_unix.abs_diff(timestamp_unix) > EDGE_TIMESTAMP_MAX_SKEW_SECS {
-        return Err(EdgeAssertionError::TimestampSkewExceeded);
-    }
-
-    if let Some(allowlisted) = allowed_subject
-        && !constant_time_eq(subject.trim(), allowlisted.trim())
-    {
-        return Err(EdgeAssertionError::SubjectNotAllowlisted);
-    }
-
-    let Some(sig) = signature_hex.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Err(EdgeAssertionError::InvalidSignature);
-    };
-
-    let expected_hex = sign_edge_assertion(secret, subject, display_name, timestamp_unix)
-        .map_err(|_| EdgeAssertionError::InvalidSecretKey)?;
-
-    if !constant_time_eq(&expected_hex, &sig.to_ascii_lowercase()) {
-        return Err(EdgeAssertionError::InvalidSignature);
-    }
-
-    Ok(())
-}
-
 /// Validate a bounded, printable one-use edge assertion ID.
 #[must_use]
 pub fn is_valid_assertion_id(assertion_id: &str) -> bool {
@@ -195,11 +144,11 @@ pub fn sign_edge_assertion_v2(
 }
 
 /// Verify a versioned v2 edge assertion with a one-use `assertion_id`, clock skew check,
-/// optional subject allowlist, and constant-time HMAC-SHA256 verification.
+/// mandatory subject allowlist (fails closed if blank), and constant-time HMAC-SHA256 verification.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_edge_assertion_payload_v2(
     secret: &str,
-    allowed_subject: Option<&str>,
+    allowed_subject: &str,
     signature_hex: Option<&str>,
     subject: &str,
     display_name: &str,
@@ -215,9 +164,8 @@ pub fn verify_edge_assertion_payload_v2(
         return Err(EdgeAssertionError::TimestampSkewExceeded);
     }
 
-    if let Some(allowlisted) = allowed_subject
-        && !constant_time_eq(subject.trim(), allowlisted.trim())
-    {
+    let allowlisted = allowed_subject.trim();
+    if allowlisted.is_empty() || !constant_time_eq(subject.trim(), allowlisted) {
         return Err(EdgeAssertionError::SubjectNotAllowlisted);
     }
 

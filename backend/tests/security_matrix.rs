@@ -76,10 +76,12 @@ impl Drop for TempDirGuard {
 }
 
 fn config_with(pairs: &[(&str, &str)]) -> Result<AppConfig, zeo_backend::ConfigError> {
-    let map: HashMap<String, String> = pairs
+    let mut map: HashMap<String, String> = pairs
         .iter()
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect();
+    map.entry("ZEO_ALLOWED_OWNER_SUBJECT".to_owned())
+        .or_insert_with(|| "test|owner".to_owned());
     AppConfig::from_lookup(|key| map.get(key).cloned())
 }
 
@@ -554,6 +556,7 @@ async fn phase_00_unauthenticated_and_csrf_guards_enforce_baseline() -> TestResu
         "subject": "oidc|alice",
         "display_name": "Alice",
         "timestamp": current_unix_secs(),
+        "assertion_id": "asrt-disabled-001",
     });
     let est_disabled = app
         .clone()

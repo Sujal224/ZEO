@@ -14,7 +14,7 @@ pub use zeo_security::origin::verify_request_origin;
 pub use zeo_security::session::{
     DEFAULT_SESSION_IDLE_TIMEOUT_SECS, EdgeAssertionError, SESSION_COOKIE_NAME,
     build_clear_session_cookie, build_session_cookie, parse_session_cookie_value,
-    verify_csrf_token_hash, verify_edge_assertion_payload, verify_edge_assertion_payload_v2,
+    verify_csrf_token_hash, verify_edge_assertion_payload_v2,
 };
 use zeo_security::{OwnerId, Principal, RequestId};
 
@@ -252,9 +252,9 @@ pub fn verify_csrf_and_origin(
     Ok(())
 }
 
-/// Verify an HMAC-SHA256 signed edge assertion from the reverse proxy / auth bridge.
-/// Uses versioned v2 canonical payload when `assertion_id` is supplied, and falls back
-/// to v1 for backward compatibility with older callers.
+/// Verify a versioned v2 HMAC-SHA256 signed edge assertion from the reverse proxy / auth bridge.
+/// Requires a non-empty one-use `assertion_id` and fails closed if `ZEO_ALLOWED_OWNER_SUBJECT`
+/// is missing (outside validated loopback `ZEO_DEV_INSECURE=1` dev mode).
 #[allow(clippy::too_many_arguments)]
 pub fn verify_edge_assertion(
     config: &AppConfig,
@@ -262,7 +262,7 @@ pub fn verify_edge_assertion(
     subject: &str,
     display_name: &str,
     timestamp_unix: u64,
-    assertion_id: Option<&str>,
+    assertion_id: &str,
     request_id: &RequestId,
 ) -> Result<(), AppError> {
     let Some(secret) = &config.edge_assertion_secret else {
@@ -271,34 +271,36 @@ pub fn verify_edge_assertion(
         });
     };
 
+    let allowed_subject = match config
+        .allowed_owner_subject
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(allowlisted) => allowlisted,
+        None if config.dev_insecure_loopback_active() => subject,
+        None => {
+            return Err(AppError::AuthRequired {
+                request_id: request_id.clone(),
+            });
+        }
+    };
+
     let signature_hex = headers
         .get(EDGE_SIGNATURE_HEADER)
         .and_then(|v| v.to_str().ok());
 
-    let result = if let Some(id) = assertion_id {
-        verify_edge_assertion_payload_v2(
-            secret.expose_str(),
-            config.allowed_owner_subject.as_deref(),
-            signature_hex,
-            subject,
-            display_name,
-            timestamp_unix,
-            id,
-            current_unix_secs(),
-        )
-    } else {
-        verify_edge_assertion_payload(
-            secret.expose_str(),
-            config.allowed_owner_subject.as_deref(),
-            signature_hex,
-            subject,
-            display_name,
-            timestamp_unix,
-            current_unix_secs(),
-        )
-    };
-
-    result.map_err(|err| match err {
+    verify_edge_assertion_payload_v2(
+        secret.expose_str(),
+        allowed_subject,
+        signature_hex,
+        subject,
+        display_name,
+        timestamp_unix,
+        assertion_id,
+        current_unix_secs(),
+    )
+    .map_err(|err| match err {
         EdgeAssertionError::InvalidSecretKey => AppError::Internal {
             request_id: request_id.clone(),
             reason: err.to_string(),
