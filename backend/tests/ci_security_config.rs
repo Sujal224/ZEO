@@ -124,7 +124,7 @@ fn validate_ci_workflow(raw_yaml: &str) -> Result<(), String> {
         "sha256sum -c .github/migration-checksums.sha256",
         "fetch-depth: 0",
         "GITLEAKS_VERSION: \"8.24.3\"",
-        "gitleaks detect --source . --redact --no-banner",
+        "gitleaks detect --source . --redact --no-banner -v",
         "docker compose -f infra/compose.yaml config -q",
     ] {
         if !ci_yaml.contains(required) {

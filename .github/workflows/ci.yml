@@ -133,7 +133,7 @@ jobs:
           GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
 
       - name: Scan full git history with Gitleaks
-        run: gitleaks detect --source . --redact --no-banner
+        run: gitleaks detect --source . --redact --no-banner -v
 
   secret_and_container_guard:
     name: Secret leak & container policy checks
