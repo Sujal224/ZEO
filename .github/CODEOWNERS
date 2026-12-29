@@ -20,8 +20,12 @@
 # Container, proxy, tunnel, and local ops scripts
 /infra/ @Sujal224
 
-# CI/CD workflows, dependency policies, and review rules
+# CI/CD workflows, dependency policies, root build boundaries, and review rules
 /.github/ @Sujal224
+/Cargo.toml @Sujal224
+/Cargo.lock @Sujal224
 /deny.toml @Sujal224
 /rust-toolchain.toml @Sujal224
+/.gitignore @Sujal224
+/.dockerignore @Sujal224
 /.coderabbit.yaml @Sujal224

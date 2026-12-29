@@ -129,7 +129,8 @@ async fn backup_restore_drill_replays_deletions_without_reviving_content() -> Te
         .db_path("backup.db")
         .to_string_lossy()
         .replace('\\', "/");
-    sqlx::query(&format!("VACUUM INTO '{backup_path}'"))
+    sqlx::query("VACUUM INTO ?1")
+        .bind(&backup_path)
         .execute(live.pool())
         .await?;
 

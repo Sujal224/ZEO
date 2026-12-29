@@ -278,7 +278,7 @@ pub fn checked_div_round_i128(
     } else {
         match mode {
             RoundingMode::HalfAwayFromZero => 1_u128,
-            RoundingMode::HalfEven => u128::from(q % 2 != 0),
+            RoundingMode::HalfEven => u128::from(!q.is_multiple_of(2)),
         }
     };
 
@@ -358,7 +358,7 @@ pub fn format_minor_units(amount: i128, currency: &str, minor_unit_digits: u8) -
     let major = (abs / scale).to_string();
     let mut grouped = String::with_capacity(major.len() + major.len() / 3);
     for (i, c) in major.chars().enumerate() {
-        if i > 0 && (major.len() - i) % 3 == 0 {
+        if i > 0 && (major.len() - i).is_multiple_of(3) {
             grouped.push(',');
         }
         grouped.push(c);

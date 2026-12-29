@@ -34,6 +34,7 @@ updates:
       day: "monday"
     open-pull-requests-limit: 5
     groups:
-      github-actions:
-        patterns:
-          - "*"
+      github-actions-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"

@@ -132,6 +132,11 @@ pub fn parse_docx(
         ZipArchive::new(Cursor::new(bytes)).map_err(|_| IngestionError::MalformedDocument {
             reason: "invalid DOCX ZIP archive".to_owned(),
         })?;
+    archive
+        .validate_header_consistency()
+        .map_err(|_| IngestionError::MalformedDocument {
+            reason: "DOCX ZIP archive headers are inconsistent".to_owned(),
+        })?;
 
     if archive.len() > limits.max_archive_entries {
         return Err(IngestionError::LimitExceeded {
@@ -149,7 +154,12 @@ pub fn parse_docx(
             .map_err(|_| IngestionError::MalformedDocument {
                 reason: "unreadable DOCX archive entry".to_owned(),
             })?;
-        let name = entry.name().to_owned();
+        let name = entry
+            .name()
+            .map_err(|_| IngestionError::MalformedDocument {
+                reason: "DOCX archive entry name is not valid UTF-8".to_owned(),
+            })?
+            .into_owned();
         if name.contains("..") {
             return Err(IngestionError::MalformedDocument {
                 reason: "suspicious DOCX entry path".to_owned(),
@@ -215,38 +225,58 @@ fn extract_docx_xml(xml: &str, max_depth: usize) -> Result<ExtractionResult, Ing
                     });
                 }
                 match e.name().as_ref() {
-                    b"w:t" => in_text = true,
-                    b"w:tbl" => {
+                    "w:t" => in_text = true,
+                    "w:tbl" => {
                         in_table = true;
                         table_idx = table_idx.saturating_add(1);
                         row_idx = 0;
                     }
-                    b"w:tr" if in_table => {
+                    "w:tr" if in_table => {
                         row_idx = row_idx.saturating_add(1);
                         current_row_cells.clear();
                     }
-                    b"w:p" => current_paragraph.clear(),
+                    "w:p" => current_paragraph.clear(),
                     _ => {}
                 }
             }
             Ok(Event::Empty(ref e)) => match e.name().as_ref() {
-                b"w:tab" => current_paragraph.push('\t'),
-                b"w:br" => current_paragraph.push('\n'),
+                "w:tab" => current_paragraph.push('\t'),
+                "w:br" => current_paragraph.push('\n'),
                 _ => {}
             },
             Ok(Event::Text(e)) if in_text => {
-                let decoded = e
-                    .unescape()
-                    .map_err(|_| IngestionError::MalformedDocument {
-                        reason: "invalid XML character escape in DOCX".to_owned(),
-                    })?;
-                current_paragraph.push_str(&decoded);
+                current_paragraph.push_str(&e.xml10_content());
+            }
+            Ok(Event::GeneralRef(e)) if in_text => {
+                if let Some(ch) =
+                    e.resolve_char_ref()
+                        .map_err(|_| IngestionError::MalformedDocument {
+                            reason: "invalid XML character reference in DOCX".to_owned(),
+                        })?
+                {
+                    current_paragraph.push(ch);
+                } else {
+                    let entity = e.xml10_content();
+                    let decoded = match entity.as_ref() {
+                        "amp" => "&",
+                        "lt" => "<",
+                        "gt" => ">",
+                        "quot" => "\"",
+                        "apos" => "'",
+                        _ => {
+                            return Err(IngestionError::MalformedDocument {
+                                reason: "unsupported XML entity reference in DOCX".to_owned(),
+                            });
+                        }
+                    };
+                    current_paragraph.push_str(decoded);
+                }
             }
             Ok(Event::End(ref e)) => {
                 depth = depth.saturating_sub(1);
                 match e.name().as_ref() {
-                    b"w:t" => in_text = false,
-                    b"w:p" => {
+                    "w:t" => in_text = false,
+                    "w:p" => {
                         let cleaned = current_paragraph.trim();
                         if !cleaned.is_empty() {
                             if in_table {
@@ -265,7 +295,7 @@ fn extract_docx_xml(xml: &str, max_depth: usize) -> Result<ExtractionResult, Ing
                         }
                         current_paragraph.clear();
                     }
-                    b"w:tr" if in_table => {
+                    "w:tr" if in_table => {
                         if !current_row_cells.is_empty() {
                             segments.push(ExtractedSegment {
                                 text: current_row_cells.join(" | "),
@@ -279,7 +309,7 @@ fn extract_docx_xml(xml: &str, max_depth: usize) -> Result<ExtractionResult, Ing
                             current_row_cells.clear();
                         }
                     }
-                    b"w:tbl" => in_table = false,
+                    "w:tbl" => in_table = false,
                     _ => {}
                 }
             }
@@ -626,7 +656,7 @@ fn tokenize_cmap(raw: &[u8]) -> Vec<String> {
 fn parse_hex_bytes(token: &str) -> Option<Vec<u8>> {
     let inner = token.strip_prefix('<')?.strip_suffix('>')?;
     let hex_chars: Vec<u8> = inner.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    if hex_chars.is_empty() || hex_chars.len() % 2 != 0 {
+    if hex_chars.is_empty() || !hex_chars.len().is_multiple_of(2) {
         return None;
     }
     let mut out = Vec::with_capacity(hex_chars.len() / 2);
@@ -656,7 +686,7 @@ fn bytes_to_code(bytes: &[u8]) -> Option<u32> {
 }
 
 fn utf16be_to_string(bytes: &[u8]) -> Option<String> {
-    if bytes.is_empty() || bytes.len() % 2 != 0 {
+    if bytes.is_empty() || !bytes.len().is_multiple_of(2) {
         return None;
     }
     let units: Vec<u16> = bytes

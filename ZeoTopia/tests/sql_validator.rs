@@ -423,7 +423,7 @@ fn native_sqlite_authorizer_independently_blocks_bypass_attempts()
     // Even if a parser discrepancy ever slipped SQL past validate_sql, SQLite's
     // native C authorizer independently denies unauthorized tables, columns,
     // functions, PRAGMAs, ATTACH, and writes!
-    let conn = Connection::open_in_memory()?;
+    let mut conn = Connection::open_in_memory()?;
     conn.execute_batch("CREATE TABLE s1 (c1 TEXT, c2 INTEGER, c3 TEXT);")?;
     let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_FTS3_TOKENIZER, false);
     let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false);
@@ -449,7 +449,7 @@ fn native_sqlite_authorizer_independently_blocks_bypass_attempts()
             }
         }
         _ => Authorization::Deny,
-    }));
+    }))?;
 
     for bypass in [
         "SELECT c3 FROM s1",
